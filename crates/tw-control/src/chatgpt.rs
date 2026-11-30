@@ -30,8 +30,8 @@ use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use serde_json::Value;
-use tw_config::Protocol;
 use tw_config::history::Origin;
+use tw_config::{Protocol, Provider};
 use tw_gateway::chatgpt;
 
 use crate::contract::RouterExt;
@@ -892,23 +892,13 @@ fn escape(s: &str) -> String {
 
 // ---------------------------------------------------------------- 用量与重置卡
 
-/// 调这个账号的 ChatGPT 后端接口（`wham/{path}`），读回 JSON。
-///
-/// **和转发一样，401 时换一个 access token 重发一次**：配置里那个可能已经在别处被吊销，
-/// 不重发的话要等到下一个对话请求把它换掉，这里才恢复。用卡的请求重发也安全：401 说明
-/// 没有被处理，而且带着同一个幂等键。
-async fn account_call(
-    s: &ControlState,
-    name: &str,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<&Value>,
-) -> Result<Value, Fail> {
-    let cfg = s.config();
-    let p = cfg
+fn account(s: &ControlState, name: &str) -> Result<Provider, Fail> {
+    let p = s
+        .config()
         .providers
         .iter()
         .find(|p| p.name == name)
+        .cloned()
         .ok_or_else(|| crate::no_such_upstream(name))?;
     if p.effective_protocol() != Some(Protocol::Chatgpt) {
         return Err(fail(
@@ -919,6 +909,22 @@ async fn account_call(
             ),
         ));
     }
+    Ok(p)
+}
+
+/// 调这个账号的 ChatGPT 后端接口（`wham/{path}`），读回 JSON。
+///
+/// **和转发一样，401 时换一个 access token 重发一次**：配置里那个可能已经在别处被吊销，
+/// 不重发的话要等到下一个对话请求把它换掉，这里才恢复。用卡的请求重发也安全：401 说明
+/// 没有被处理，而且带着同一个幂等键。
+async fn account_call(
+    s: &ControlState,
+    p: &Provider,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, Fail> {
+    let name = &p.name;
     let http = s.gateway.client_for(name);
     let url = chatgpt::wham_url(&p.base_url, path);
     let no_credential = |e: Msg| {
@@ -1004,10 +1010,20 @@ async fn usage(
     quotas::usage(&s, &name).await.map(Json)
 }
 
-async fn read_usage(s: &ControlState, name: &str) -> Result<tw_api::ChatgptUsage, Fail> {
-    let v = account_call(s, name, reqwest::Method::GET, "usage", None).await?;
+async fn read_usage(s: &ControlState, p: &Provider) -> Result<(tw_api::ChatgptUsage, bool), Fail> {
+    let v = account_call(s, p, reqwest::Method::GET, "usage", None).await?;
     let usage = parse_usage(&v, now_ms());
-    Ok(usage)
+    let limits = &v["rate_limit"];
+    let reported = [&limits["primary_window"], &limits["secondary_window"]]
+        .into_iter()
+        .filter(|w| !w.is_null() && w["limit_window_seconds"].as_u64() != Some(0))
+        .count();
+    let available = limits["allowed"].as_bool() == Some(true)
+        && limits["limit_reached"].as_bool() != Some(true)
+        && !usage.windows.is_empty()
+        && usage.windows.len() == reported
+        && usage.windows.iter().all(|w| w.used_percent < 100.0);
+    Ok((usage, available))
 }
 
 fn record_usage(s: &ControlState, name: &str, usage: &tw_api::ChatgptUsage) {
@@ -1066,9 +1082,10 @@ async fn list_resets(
     State(s): State<ControlState>,
     Path(name): Path<String>,
 ) -> Result<Json<tw_api::ResetCredits>, Fail> {
+    let p = account(&s, &name)?;
     let v = account_call(
         &s,
-        &name,
+        &p,
         reqwest::Method::GET,
         "rate-limit-reset-credits",
         None,
@@ -1108,9 +1125,10 @@ async fn use_reset(
     {
         body["credit_id"] = Value::from(id);
     }
+    let p = account(&s, &name)?;
     let v = account_call(
         &s,
-        &name,
+        &p,
         reqwest::Method::POST,
         "rate-limit-reset-credits/consume",
         Some(&body),
@@ -1126,6 +1144,10 @@ async fn use_reset(
         })?
         .to_ascii_lowercase();
     tracing::info!(provider = %name, %code, "asked to use a quota reset card");
+    if matches!(code.as_str(), "reset" | "already_redeemed") {
+        // The redemption result is final even if the follow-up usage request fails.
+        quotas::read_after_reset(&s, &p).await;
+    }
     Ok(Json(tw_api::ResetCreditUsed {
         code,
         windows_reset: v["windows_reset"].as_i64().unwrap_or(0),

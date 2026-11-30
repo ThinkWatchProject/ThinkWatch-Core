@@ -1,5 +1,4 @@
-//! 快照与结算的格式。**只在交接连接上走**，和 `tw_handover::VERSION` 同一个版本号，不做
-//! 跨版本兼容：改了这里任何一样都升那个号。
+//! 快照与结算的格式。**只在交接连接上走**。不兼容的改动要升 `tw_handover::VERSION`。
 //!
 //! 时刻一律是墙上的时钟（Unix 毫秒）或者「还剩多久 / 过去多久」的毫秒数 —— `Instant` 出不了
 //! 这个进程。快照里的「还剩多久」从导出的那一刻（[`AT_MS`] 那一节）算起，接进来时扣掉路上
@@ -91,7 +90,16 @@ pub(crate) struct HealthEntry {
     pub name: String,
     pub breaker: tw_breaker::Breaker,
     pub trips: u32,
+    /// Older cores use the latest deadline across all causes.
     pub held_until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<HealthHolds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct HealthHolds {
+    pub quota_until_ms: i64,
+    pub other_until_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

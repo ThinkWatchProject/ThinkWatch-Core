@@ -22,6 +22,7 @@ use tower::ServiceExt;
 use tw_control::chatgpt::{Accounts, Endpoints};
 use tw_control::{ConfigManager, ControlState};
 use tw_gateway::chatgpt::CLIENT_ID;
+use tw_gateway::failure::Cause;
 
 // ---------------------------------------------------------------- 假 OpenAI
 
@@ -46,6 +47,7 @@ struct OpenAi {
     /// 登录换 token 时发的 id_token。不设就是 [`id_token`]
     id_token: Mutex<Option<String>>,
     usage_percent: Mutex<Option<f64>>,
+    usage_secondary_percent: Mutex<Option<f64>>,
     usage_failed: Mutex<bool>,
     usage_delay: Mutex<Duration>,
 }
@@ -232,6 +234,7 @@ async fn start_openai(o: Arc<OpenAi>) -> Endpoints {
                     return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"detail": "Try later"})));
                 }
                 let used = o.usage_percent.lock().unwrap().unwrap_or(21.0);
+                let secondary = *o.usage_secondary_percent.lock().unwrap();
                 (StatusCode::OK, axum::Json(json!({
                     "user_id": "user-1",
                     "account_id": "acct-1",
@@ -241,7 +244,7 @@ async fn start_openai(o: Arc<OpenAi>) -> Endpoints {
                         "allowed": true,
                         "limit_reached": false,
                         "primary_window": {"used_percent": used, "limit_window_seconds": 604800, "reset_after_seconds": 410907, "reset_at": 1790000000},
-                        "secondary_window": {"used_percent": 0, "limit_window_seconds": 0, "reset_after_seconds": 0, "reset_at": 0}
+                        "secondary_window": {"used_percent": secondary.unwrap_or(0.0), "limit_window_seconds": if secondary.is_some() { 18000 } else { 0 }, "reset_after_seconds": 3600}
                     },
                     "credits": {"has_credits": false, "unlimited": false, "balance": "0"},
                     "rate_limit_reset_credits": {"available_count": 2}
@@ -267,6 +270,7 @@ async fn start_openai(o: Arc<OpenAi>) -> Endpoints {
                 |State(o): State<Arc<OpenAi>>, uri: OriginalUri, h: HeaderMap, axum::Json(v): axum::Json<Value>| async move {
                     seen(&o, &uri, h);
                     o.consumed.lock().unwrap().push(v);
+                    *o.usage_percent.lock().unwrap() = Some(0.0);
                     axum::Json(json!({"code": "reset", "windows_reset": 1}))
                 },
             ),
@@ -1067,6 +1071,8 @@ async fn a_quota_window_reset_refreshes_before_the_idle_deadline() {
     while b.events.try_recv().is_ok() {}
     let task = tw_control::chatgpt::quotas::spawn(b.state.clone());
     quota_from_traffic(&b, 100.0, Some(now_ms() + 60_000));
+    let health = &b.state.gateway.health;
+    health.record_cause("chatgpt", Cause::QuotaUsedUp { resets_at_ms: None });
     tokio::task::yield_now().await;
     *b.openai.usage_percent.lock().unwrap() = Some(0.0);
     tokio::time::pause();
@@ -1083,6 +1089,7 @@ async fn a_quota_window_reset_refreshes_before_the_idle_deadline() {
     })
     .await
     .expect("no quota refresh after reset");
+    assert!(health.is_available("chatgpt"));
     assert_eq!(b.openai.backend.lock().unwrap().len(), 2);
     task.abort();
     let _ = task.await;
@@ -1227,6 +1234,47 @@ async fn usage_shows_the_limits_without_personal_details() {
 }
 
 #[tokio::test]
+async fn refreshing_usage_only_reopens_routing_when_the_account_has_quota() {
+    let mut b = bed(|e| logged_in("chatgpt", e, "rt-cfg")).await;
+    let health = &b.state.gateway.health;
+    health.record_cause("chatgpt", Cause::QuotaUsedUp { resets_at_ms: None });
+    *b.openai.usage_secondary_percent.lock().unwrap() = Some(100.0);
+    let endpoint = "/providers/chatgpt/chatgpt/usage";
+    assert_eq!(b.call("GET", endpoint, Value::Null).await.0, StatusCode::OK);
+    assert!(
+        !health.is_available("chatgpt"),
+        "another window is still exhausted"
+    );
+
+    *b.openai.usage_secondary_percent.lock().unwrap() = Some(0.0);
+    *b.openai.usage_failed.lock().unwrap() = true;
+    assert_eq!(
+        b.call("GET", endpoint, Value::Null).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(
+        !health.is_available("chatgpt"),
+        "a failed refresh proves nothing"
+    );
+
+    *b.openai.usage_failed.lock().unwrap() = false;
+    while b.events.try_recv().is_ok() {}
+    assert_eq!(b.call("GET", endpoint, Value::Null).await.0, StatusCode::OK);
+    let candidates = vec!["chatgpt".to_string(), "relay".to_string()];
+    assert_eq!(
+        health.filter(&candidates),
+        (candidates.iter().collect(), false)
+    );
+    assert!(
+        std::iter::from_fn(|| b.events.try_recv().ok()).any(|e| matches!(
+            e,
+            tw_api::Event::HealthChanged { state: tw_api::BreakerState::Closed, provider, .. }
+                if provider == "chatgpt"
+        ))
+    );
+}
+
+#[tokio::test]
 async fn a_revoked_access_token_is_renewed_once_and_the_call_goes_through() {
     let b = bed(|e| logged_in("chatgpt", e, "rt-cfg")).await;
     *b.openai.reject_access.lock().unwrap() = Some("at-cfg".into());
@@ -1307,6 +1355,10 @@ async fn reset_credits_are_listed_and_used_only_when_asked() {
     }
     assert!(b.openai.consumed.lock().unwrap().is_empty());
 
+    *b.openai.usage_percent.lock().unwrap() = Some(100.0);
+    let health = &b.state.gateway.health;
+    let cause = Cause::QuotaUsedUp { resets_at_ms: None };
+    health.record_cause("chatgpt", cause);
     let (st, v) = b
         .call(
             "POST",
@@ -1316,6 +1368,14 @@ async fn reset_credits_are_listed_and_used_only_when_asked() {
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v, json!({"code": "reset", "windows_reset": 1}));
+    assert!(health.is_available("chatgpt"));
+    assert_eq!(
+        b.state.gateway.quotas()["chatgpt"].windows[0].used_percent,
+        0.0
+    );
+
+    health.record_cause("chatgpt", cause);
+    *b.openai.usage_failed.lock().unwrap() = true;
     let (st, _) = b
         .call(
             "POST",
@@ -1324,6 +1384,7 @@ async fn reset_credits_are_listed_and_used_only_when_asked() {
         )
         .await;
     assert_eq!(st, StatusCode::OK);
+    assert!(!health.is_available("chatgpt"));
     assert_eq!(
         *b.openai.consumed.lock().unwrap(),
         vec![

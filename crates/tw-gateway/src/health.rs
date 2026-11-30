@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use tw_breaker::State;
 use tw_breaker::{Breaker, Policy, Tally, Trip};
@@ -41,9 +41,23 @@ struct Entry {
     breaker: Breaker,
     /// 它打开过几次（中间没有成功过）。冷却按它翻倍
     trips: u32,
-    /// 上游说了原因的停用，到这一刻为止（Unix 毫秒）。**到点了也留着**，
-    /// 直到下一次成功 —— 报「恢复」的定时器要靠它知道这家曾经停过
-    held_until_ms: Option<i64>,
+    /// 余额不足，或旧 Core 交接过来的未注明原因的停用。
+    other_hold_until_ms: Option<i64>,
+    quota_hold: Option<QuotaHold>,
+    cooldown_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct QuotaHold {
+    until_ms: i64,
+    last_seen: Instant,
+}
+
+impl Entry {
+    fn held_until_ms(&self) -> Option<i64> {
+        self.other_hold_until_ms
+            .max(self.quota_hold.map(|hold| hold.until_ms))
+    }
 }
 
 /// 成功率看最近多少次。
@@ -101,6 +115,7 @@ pub struct Health {
     /// 配置里的 `failover`。**跟着配置换**（[`Self::configure`]），状态不丢
     settings: Mutex<tw_config::Failover>,
     clock: Clock,
+    pub(crate) cooldown_changed: tokio::sync::Notify,
 }
 
 impl Default for Health {
@@ -120,6 +135,7 @@ impl Health {
             recent: Mutex::new(Recent::default()),
             settings: Mutex::new(tw_config::Failover::default()),
             clock,
+            cooldown_changed: tokio::sync::Notify::new(),
         }
     }
 
@@ -147,7 +163,7 @@ impl Health {
     }
 
     fn state_of(e: &Entry, settings: &tw_config::Failover, now: i64) -> State {
-        if e.held_until_ms.is_some_and(|t| now < t) {
+        if e.held_until_ms().is_some_and(|t| now < t) {
             return State::Open;
         }
         e.breaker.state_at(&Self::policy(settings, e.trips), now)
@@ -172,8 +188,15 @@ impl Health {
         let mut map = self.map.lock().ok()?;
         let e = map.entry(name.to_string()).or_default();
         let before = Self::state_of(e, &settings, now);
+        let had_quota_hold = e.quota_hold.is_some();
         f(e, &settings, now);
         let after = Self::state_of(e, &settings, now);
+        if after != before {
+            e.cooldown_generation = e.cooldown_generation.wrapping_add(1);
+        }
+        if after != before || (had_quota_hold && e.quota_hold.is_none()) {
+            self.cooldown_changed.notify_waiters();
+        }
         (after != before).then_some(after)
     }
 
@@ -199,7 +222,8 @@ impl Health {
             e.breaker
                 .record(true, Tally::default(), &Self::policy(s, e.trips), now);
             e.trips = 0;
-            e.held_until_ms = None;
+            e.other_hold_until_ms = None;
+            e.quota_hold = None;
         })
     }
 
@@ -223,24 +247,45 @@ impl Health {
     /// **限流不记**（[`Cause::RateLimited`]）：不进熔断、不算进成功率，那一家由
     /// [`crate::throttle`] 暂停。调用方该把它交给那边（[`crate::throttle::Throttles::limited`]）
     pub fn record_cause(&self, name: &str, cause: Cause) -> Option<State> {
-        let s = self.settings();
-        let now = (self.clock)();
-        let secs =
-            |n: u64| now.saturating_add(i64::try_from(n.saturating_mul(1000)).unwrap_or(i64::MAX));
-        let until = match cause {
+        match cause {
             Cause::ModelUnavailable | Cause::RateLimited { .. } => return None,
-            Cause::NoBalance => secs(s.no_balance_pause_secs),
-            Cause::QuotaUsedUp { resets_at_ms } => resets_at_ms
-                .and_then(|t| i64::try_from(t).ok())
-                .filter(|t| *t > now)
-                .unwrap_or_else(|| secs(s.quota_pause_secs)),
             Cause::AuthRejected | Cause::Unexplained => {
                 return self.record_failure(name);
             }
-        };
+            Cause::NoBalance | Cause::QuotaUsedUp { .. } => {}
+        }
         self.note(name, false);
-        self.update(name, |e, _, _| {
-            e.held_until_ms = Some(e.held_until_ms.map_or(until, |t| t.max(until)));
+        self.update(name, |e, settings, now| {
+            let secs = |n: u64| {
+                now.saturating_add(i64::try_from(n.saturating_mul(1000)).unwrap_or(i64::MAX))
+            };
+            if let Cause::QuotaUsedUp { resets_at_ms } = cause {
+                let until = resets_at_ms
+                    .and_then(|t| i64::try_from(t).ok())
+                    .filter(|t| *t > now)
+                    .unwrap_or_else(|| secs(settings.quota_pause_secs));
+                e.quota_hold = Some(QuotaHold {
+                    until_ms: e.quota_hold.map_or(until, |hold| hold.until_ms.max(until)),
+                    last_seen: Instant::now(),
+                });
+            } else {
+                e.other_hold_until_ms = e
+                    .other_hold_until_ms
+                    .max(Some(secs(settings.no_balance_pause_secs)));
+            }
+        })
+    }
+
+    /// Clear only the quota hold. A read started before a newer refusal cannot clear it.
+    pub(crate) fn quota_restored(&self, name: &str, read_started: Instant) -> Option<State> {
+        self.entry(name).quota_hold?;
+        self.update(name, |e, _, now| {
+            // Leave an expired hold for the timer to report.
+            if e.quota_hold
+                .is_some_and(|hold| hold.until_ms > now && hold.last_seen < read_started)
+            {
+                e.quota_hold = None;
+            }
         })
     }
 
@@ -281,23 +326,28 @@ impl Health {
     ///
     /// **专门给「报一条恢复」的定时器用。**
     pub fn cooldown_left(&self, name: &str) -> Option<Duration> {
+        self.cooldown(name).1
+    }
+
+    pub(crate) fn cooldown(&self, name: &str) -> (u64, Option<Duration>) {
         let e = self.entry(name);
         let now = (self.clock)();
         let held = e
-            .held_until_ms
+            .held_until_ms()
             .map(|t| Duration::from_millis(u64::try_from(t.saturating_sub(now)).unwrap_or(0)));
         let breaker = e
             .breaker
             .cooldown_left(&Self::policy(&self.settings(), e.trips), now);
-        match (held, breaker) {
+        let left = match (held, breaker) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
-        }
+        };
+        (e.cooldown_generation, left)
     }
 
     /// 交接：每家的熔断和最近的成败（见 [`crate::handover`]）。时刻都是墙上的，原样交
     pub(crate) fn handover_export(&self) -> crate::handover::wire::Health {
-        use crate::handover::wire::{HealthEntry, HealthRecent};
+        use crate::handover::wire::{HealthEntry, HealthHolds, HealthRecent};
         let entries = self
             .map
             .lock()
@@ -307,7 +357,11 @@ impl Health {
                         name: name.clone(),
                         breaker: e.breaker,
                         trips: e.trips,
-                        held_until_ms: e.held_until_ms,
+                        held_until_ms: e.held_until_ms(),
+                        holds: e.quota_hold.map(|hold| HealthHolds {
+                            quota_until_ms: hold.until_ms,
+                            other_until_ms: e.other_hold_until_ms,
+                        }),
                     })
                     .collect()
             })
@@ -332,10 +386,22 @@ impl Health {
     pub(crate) fn handover_import(&self, h: crate::handover::wire::Health) {
         if let Ok(mut m) = self.map.lock() {
             for e in h.entries {
+                let (other_hold_until_ms, quota_hold) = match e.holds {
+                    Some(holds) => (
+                        holds.other_until_ms,
+                        Some(QuotaHold {
+                            until_ms: holds.quota_until_ms,
+                            last_seen: Instant::now(),
+                        }),
+                    ),
+                    None => (e.held_until_ms, None),
+                };
                 m.entry(e.name).or_insert(Entry {
                     breaker: e.breaker,
                     trips: e.trips,
-                    held_until_ms: e.held_until_ms,
+                    other_hold_until_ms,
+                    quota_hold,
+                    ..Entry::default()
                 });
             }
         }
@@ -608,6 +674,81 @@ mod tests {
         assert_eq!(h.cooldown_left("a"), Some(Duration::ZERO));
         h.record_success("a");
         assert_eq!(h.cooldown_left("a"), None);
+    }
+
+    #[test]
+    fn quota_recovery_keeps_newer_refusals_and_other_failures() {
+        let (h, _) = clocked();
+        let quota = Cause::QuotaUsedUp { resets_at_ms: None };
+        h.record_cause("a", quota);
+        let stale_read = Instant::now();
+        h.record_cause("a", quota);
+        assert_eq!(h.quota_restored("a", stale_read), None);
+        assert_eq!(h.cooldown_left("a"), Some(Duration::from_secs(3600)));
+
+        h.record_cause("a", Cause::NoBalance);
+        for _ in 0..3 {
+            h.record_failure("b");
+        }
+        h.record_cause("b", quota);
+        let fresh_read = Instant::now();
+        assert_eq!(h.quota_restored("a", fresh_read), None);
+        assert_eq!(h.cooldown_left("a"), Some(Duration::from_secs(1800)));
+        assert_eq!(h.quota_restored("b", fresh_read), None);
+        assert_eq!(h.cooldown_left("b"), Some(Duration::from_secs(60)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quota_recovery_wakes_the_timer_for_a_shorter_balance_hold() {
+        let (h, now) = clocked();
+        let h = Arc::new(h);
+        let bus = tw_observe::EventBus::new();
+        let mut events = bus.subscribe();
+        let change = h.record_cause("a", Cause::QuotaUsedUp { resets_at_ms: None });
+        crate::server::note_health(&bus, &h, "a", change);
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            tw_api::Event::HealthChanged {
+                state: tw_api::BreakerState::Open,
+                ..
+            }
+        ));
+        tokio::task::yield_now().await;
+
+        h.record_cause("a", Cause::NoBalance);
+        assert_eq!(h.quota_restored("a", Instant::now()), None);
+        tokio::task::yield_now().await;
+        advance(&now, 1_800_000);
+        tokio::time::advance(Duration::from_secs(1800)).await;
+        let recovered = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("the timer should report when the balance hold expires")
+            .unwrap();
+        assert!(matches!(
+            recovered,
+            tw_api::Event::HealthChanged {
+                state: tw_api::BreakerState::Closed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn handover_keeps_the_quota_cause_and_legacy_deadline() {
+        let (old, _) = clocked();
+        old.record_cause("a", Cause::NoBalance);
+        old.record_cause("a", Cause::QuotaUsedUp { resets_at_ms: None });
+        let mut wire = serde_json::to_value(old.handover_export()).unwrap();
+        let (new, _) = clocked();
+        new.handover_import(serde_json::from_value(wire.clone()).unwrap());
+        new.quota_restored("a", Instant::now());
+        assert_eq!(new.cooldown_left("a"), Some(Duration::from_secs(1800)));
+
+        wire["entries"][0].as_object_mut().unwrap().remove("holds");
+        let (legacy, _) = clocked();
+        legacy.handover_import(serde_json::from_value(wire).unwrap());
+        legacy.quota_restored("a", Instant::now());
+        assert_eq!(legacy.cooldown_left("a"), Some(Duration::from_secs(3600)));
     }
 
     #[test]

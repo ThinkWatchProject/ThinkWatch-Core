@@ -289,17 +289,22 @@ pub(crate) fn note_health(
     if !open {
         return;
     }
+    let generation = health.cooldown(provider).0;
     let (bus, health, name) = (bus.clone(), health.clone(), provider.to_string());
     tokio::spawn(async move {
-        let mut left = health.cooldown_left(&name).unwrap_or_default();
         loop {
-            tokio::time::sleep(left).await;
-            match health.cooldown_left(&name) {
-                // 中途成功过了 —— `record_success` 已经报过恢复
+            let changed = health.cooldown_changed.notified();
+            let (current, left) = health.cooldown(&name);
+            if current != generation {
+                return;
+            }
+            match left {
                 None => return,
                 Some(d) if d.is_zero() => return say(&bus, name, false),
-                // 又失败了一次，冷却被顶后。接着等，别现在就说它好了
-                Some(d) => left = d,
+                Some(d) => tokio::select! {
+                    _ = tokio::time::sleep(d) => {},
+                    _ = changed => {},
+                },
             }
         }
     });

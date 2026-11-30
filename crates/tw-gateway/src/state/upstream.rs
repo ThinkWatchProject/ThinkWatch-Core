@@ -266,6 +266,12 @@ impl AppState {
         }
     }
 
+    /// An account-wide usage response can confirm recovery before the old reset time.
+    pub fn note_quota_restored(&self, provider: &str, read_started: std::time::Instant) {
+        let change = self.health.quota_restored(provider, read_started);
+        crate::server::note_health(&self.bus, &self.health, provider, change);
+    }
+
     /// 这一家没有额度数据了（比如 key 没有开通套餐）：记着的额度和「用完」都不再作数。
     ///
     /// 记着的话，**报一条窗口为空的 `QuotaSeen`**：界面照着这个事件换上这一家的额度，

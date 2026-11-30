@@ -215,13 +215,7 @@ pub async fn refresh(s: &ControlState, wait: Duration) {
 
 /// Explicit account details share the same in-flight read, including failures.
 pub(super) async fn usage(s: &ControlState, name: &str) -> Answer {
-    let p = s
-        .config()
-        .providers
-        .iter()
-        .find(|p| p.name == name)
-        .cloned()
-        .ok_or_else(|| crate::no_such_upstream(name))?;
+    let p = super::account(s, name)?;
     let started = Instant::now();
     let reading = s.chatgpt.quotas.slot(&p).lock_owned().await;
     if reading.finished.is_some_and(|at| at >= started) {
@@ -233,6 +227,12 @@ pub(super) async fn usage(s: &ControlState, name: &str) -> Answer {
     read(s, &p, reading).await
 }
 
+pub(super) async fn read_after_reset(s: &ControlState, p: &Provider) {
+    // Wait for any in-flight read and make a new one after the redemption.
+    let reading = s.chatgpt.quotas.slot(p).lock_owned().await;
+    let _ = read(s, p, reading).await;
+}
+
 async fn read(s: &ControlState, p: &Provider, mut reading: OwnedMutexGuard<Reading>) -> Answer {
     let _permit = s
         .chatgpt
@@ -241,7 +241,8 @@ async fn read(s: &ControlState, p: &Provider, mut reading: OwnedMutexGuard<Readi
         .acquire()
         .await
         .expect("quota semaphore closed");
-    let answer = super::read_usage(s, &p.name).await;
+    let started = std::time::Instant::now();
+    let answer = super::read_usage(s, p).await;
     // A disabled, deleted or replaced account must not be overwritten by an old answer.
     let current = s.config().providers.iter().any(|now| {
         now.name == p.name
@@ -252,9 +253,13 @@ async fn read(s: &ControlState, p: &Provider, mut reading: OwnedMutexGuard<Readi
     if !current {
         return Err(crate::no_such_upstream(&p.name));
     }
-    if let Ok(usage) = &answer {
-        super::record_usage(s, &p.name, usage);
-    }
+    let answer = answer.map(|(usage, available)| {
+        super::record_usage(s, &p.name, &usage);
+        if available {
+            s.gateway.note_quota_restored(&p.name, started);
+        }
+        usage
+    });
     reading.finish(answer.clone(), Instant::now());
     answer
 }
