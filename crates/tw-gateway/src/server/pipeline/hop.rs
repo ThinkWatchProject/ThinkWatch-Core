@@ -803,6 +803,22 @@ pub(super) async fn try_upstreams<'a>(
             mode_session(&asked, provider, &sent_model, dialect, &mut out);
         }
 
+        if reading.generates
+            && !counting
+            && (!provider.extra_body.is_empty() || provider.use_client_prompt_cache_key)
+        {
+            let body = super::heavy(&out.body, || {
+                let cache_key = provider
+                    .use_client_prompt_cache_key
+                    .then(|| forward::client_prompt_cache_key(&req.body))
+                    .flatten();
+                forward::apply_extra_body(&out.body, cache_key.as_deref(), provider)
+            })
+            .await;
+            out.reshaped |= body.as_ptr() != out.body.as_ptr();
+            out.body = body;
+        }
+
         // 出站脱敏的拦截档：换掉**这一跳真正发出去的那一份**（可能转换过
         // 格式）。规则是全局的，每一跳换掉的是同一批东西；**接着原文那本账换**，
         // 同一个值在每一跳、在存下来的那份请求里都是同一个占位符。插件改过的一跳接着

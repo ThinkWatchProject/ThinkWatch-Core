@@ -577,6 +577,15 @@ fn to_provider(
         base_url,
         key,
         headers: tw_config::Headers::new(headers),
+        extra_body: input
+            .extra_body
+            .clone()
+            .or_else(|| existing.map(|p| p.extra_body.clone()))
+            .unwrap_or_default(),
+        use_client_prompt_cache_key: input
+            .use_client_prompt_cache_key
+            .or_else(|| existing.map(|p| p.use_client_prompt_cache_key))
+            .unwrap_or_default(),
         oauth,
         aws,
         protocol: input.protocol.map(Into::into),

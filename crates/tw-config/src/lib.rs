@@ -196,6 +196,8 @@ impl Default for Provider {
             base_url: String::new(),
             key: None,
             headers: Headers::default(),
+            extra_body: Default::default(),
+            use_client_prompt_cache_key: false,
             oauth: None,
             aws: None,
             protocol: None,
@@ -853,6 +855,12 @@ pub struct Provider {
     /// 其余要发的请求头，或者自己决定凭据怎么发。见 [`credential`]。
     #[serde(default, skip_serializing_if = "Headers::is_empty")]
     pub headers: Headers,
+    /// Additional fields merged into this provider's outbound generation JSON.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// Restore a client-supplied prompt_cache_key lost during protocol conversion.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub use_client_prompt_cache_key: bool,
     /// OAuth：access token 由 refresh token 换发，默认放进协议的鉴权头。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<OAuth>,

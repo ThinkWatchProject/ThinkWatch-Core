@@ -2234,6 +2234,15 @@ async fn request(state: &AppState, p: &mut Pipes, id: u64, next: Next) -> Result
             model: sent, set, ..
         },
     } = next;
+    let rt = state.runtime();
+    let provider = rt
+        .config
+        .providers
+        .iter()
+        .find(|provider| provider.name == p.provider);
+    let cache_key = provider
+        .filter(|provider| provider.use_client_prompt_cache_key)
+        .and_then(|_| crate::forward::client_prompt_cache_key(text.as_bytes()));
     let catalog = state.catalog.load();
     let (out, sent) = if p.plugins.is_some() {
         plugin_request(state, p, id, &catalog, &text, &requested, sent).await?
@@ -2241,7 +2250,14 @@ async fn request(state: &AppState, p: &mut Pipes, id: u64, next: Next) -> Result
         (text, sent)
     };
     // 和 HTTP 那条路一样，参数改写作用在插件改过的那一版上
-    let out = rewrite(out, &sent, &set);
+    let mut out = rewrite(out, &sent, &set);
+    if let Some(provider) = provider
+        && (!provider.extra_body.is_empty() || cache_key.is_some())
+    {
+        let body = bytes::Bytes::from(out);
+        let merged = crate::forward::apply_extra_body(&body, cache_key.as_deref(), provider);
+        out = String::from_utf8_lossy(&merged).into_owned();
+    }
     p.rename =
         crate::answer_model::Rename::new(&requested, &sent).map(crate::answer_model::Rename::body);
     p.requested_model = requested;

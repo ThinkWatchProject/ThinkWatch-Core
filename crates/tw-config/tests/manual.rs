@@ -166,6 +166,7 @@ pub enum Kind {
     Compare,
     /// 请求头名 → 值
     Headers,
+    JsonObject,
     /// 可选值由枚举生成
     Enum(fn() -> Vec<&'static str>),
     /// 一组取值，每一个由枚举生成
@@ -294,6 +295,7 @@ fn kind(k: &Kind, l: Lang) -> String {
             "比较式（`>200k`、`<=4k`、`==3`）",
         ),
         Kind::Headers => pick("map of header name → value", "请求头名 → 值的映射"),
+        Kind::JsonObject => pick("JSON object", "JSON 对象"),
         Kind::Enum(f) => values(&f()),
         Kind::Enums(f) => format!("{} {}", pick("list of", "列表，每项是"), values(&f())),
         Kind::EnumMap(key, f) => format!(

@@ -648,6 +648,24 @@ pub fn sections() -> Vec<Section> {
                     ),
                 ),
                 row(
+                    "extra_body",
+                    Kind::JsonObject,
+                    Def::Is("{}"),
+                    t(
+                        "Fields to merge into generation requests for this upstream after protocol conversion. Nested objects are merged. Gateway-managed fields such as `model`, `stream`, and `messages` cannot be set here.",
+                        "协议转换后合入发给这家上游的生成请求。嵌套对象逐层合并。这里不能设置 `model`、`stream`、`messages` 等由网关管理的字段。",
+                    ),
+                ),
+                row(
+                    "use_client_prompt_cache_key",
+                    Kind::Bool,
+                    Def::Is("false"),
+                    t(
+                        "Restore the client-provided `prompt_cache_key` if it is missing from the outbound body after conversion.",
+                        "协议转换后如果出站请求体中没有 `prompt_cache_key`，补上客户端提交的值。",
+                    ),
+                ),
+                row(
                     "oauth",
                     Kind::Obj("providers[].oauth"),
                     Def::Unset,

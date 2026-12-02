@@ -37,6 +37,8 @@ pub enum ValidationError {
     #[error("{}", self.msg())]
     BaseUrlUserinfo { name: String },
     #[error("{}", self.msg())]
+    ManagedExtraBodyField { name: String, field: String },
+    #[error("{}", self.msg())]
     EmptyKey { name: String },
     #[error("{}", self.msg())]
     ZeroConcurrency { name: String },
@@ -303,6 +305,10 @@ impl ValidationError {
                 "config.base_url_userinfo", upstream = name =>
                 "the endpoint of upstream `{upstream}` has a user name or password before the \
                  host. Put the credential in `key` or `headers` instead"
+            ),
+            ManagedExtraBodyField { name, field } => msg!(
+                "config.extra_body_managed_field", upstream = name, field = field =>
+                "Upstream `{upstream}`: the gateway manages `{field}`, so it cannot be set in Extra request body."
             ),
             EmptyKey { name } => msg!(
                 "config.empty_key", key = name =>
@@ -711,6 +717,41 @@ pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
         {
             return Err(ValidationError::BaseUrlUserinfo {
                 name: p.name.clone(),
+            });
+        }
+        const MANAGED_BODY_FIELDS: &[&str] = &[
+            "model",
+            "stream",
+            "stream_options",
+            "type",
+            "messages",
+            "input",
+            "contents",
+            "instructions",
+            "system",
+            "systemInstruction",
+            "system_instruction",
+            "tools",
+            "tool_choice",
+            "toolConfig",
+            "tool_config",
+            "previous_response_id",
+            "max_tokens",
+            "max_completion_tokens",
+            "max_output_tokens",
+            "generationConfig",
+            "generation_config",
+            "thinking",
+            "reasoning",
+            "reasoning_effort",
+        ];
+        if let Some(field) = MANAGED_BODY_FIELDS
+            .iter()
+            .find(|&&field| p.extra_body.contains_key(field))
+        {
+            return Err(ValidationError::ManagedExtraBodyField {
+                name: p.name.clone(),
+                field: (*field).into(),
             });
         }
         p.check_credential()
@@ -2482,6 +2523,10 @@ mod msg_codes {
                 url: "https://a\\@b".into(),
             },
             BaseUrlUserinfo { name: "a".into() },
+            ManagedExtraBodyField {
+                name: "a".into(),
+                field: "stream".into(),
+            },
             EmptyKey { name: "k".into() },
             ZeroConcurrency { name: "k".into() },
             ProviderConcurrency {

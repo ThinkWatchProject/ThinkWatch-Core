@@ -75,6 +75,7 @@ config.edit.self_check
 config.edit.unwritable
 config.empty_key
 config.empty_models_only
+config.extra_body_managed_field
 config.failover_range
 config.key_limit_cache_reads
 config.key_limit_cost_too_small
