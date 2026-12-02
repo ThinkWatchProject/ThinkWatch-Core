@@ -140,7 +140,7 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["h
 base64 = "0.22"
 # 控制通道的握手（tw-link）。Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s 用到的
 # 三样算法之外一概不开：默认特性会带上 AES-GCM、SHA2
-snow = { version = "0.10", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+snow = { version = "0.10.2", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
 
 futures = "0.3"
 tokio-stream = "0.1"
