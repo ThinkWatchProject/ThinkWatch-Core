@@ -2591,6 +2591,9 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hard_route_switch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub provider_request_extras: Option<bool>,
 
     /// 配置文件现在的版本号。和 `GET /config` 的 `version`、改配置时带的
     /// `base_version` 是同一个。
@@ -2756,6 +2759,12 @@ pub struct ProviderView {
     /// 其余请求头，按配置里的顺序，值原样
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<HeaderView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Record<string, unknown>"))]
+    pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub use_client_prompt_cache_key: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<OAuthView>,
     /// Bedrock 的 AWS 访问密钥，配置里写的原样。用 API Key 的、别的协议的都是空
@@ -3763,7 +3772,7 @@ pub struct ConfigRepairRequest {
 /// 那一方不知道引号规则，一个带 `#` 的值就能写坏整份配置。
 ///
 /// **整份定义就是保存之后的样子**：视图给的是原样的设置，界面回填、改完整份交回来。
-/// 只有 OAuth 能「保持原样」，见 [`OAuthChange::Keep`]。
+/// OAuth 可选保持原样。旧客户端省略额外请求体设置时，也保留已配置的值。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ProviderInput {
@@ -3775,6 +3784,12 @@ pub struct ProviderInput {
     /// 请求头，按顺序。没列出来的行被删掉
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<HeaderInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Record<string, unknown>"))]
+    pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub use_client_prompt_cache_key: Option<bool>,
     /// OAuth。修改时默认保持原样
     #[serde(default)]
     pub oauth: OAuthChange,

@@ -128,6 +128,58 @@ pub(crate) fn rewritten(
     }
 }
 
+/// Apply provider-specific extensions to the final outbound JSON object.
+pub(crate) fn apply_extra_body(
+    body: &Bytes,
+    client_cache_key: Option<&str>,
+    provider: &tw_config::Provider,
+) -> Bytes {
+    use serde_json::Value;
+    if provider.extra_body.is_empty() && client_cache_key.is_none() {
+        return body.clone();
+    }
+    let Ok(before @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
+        return body.clone();
+    };
+    let mut after = before.clone();
+    if let Some(fields) = after.as_object_mut() {
+        merge_extra_fields(fields, &provider.extra_body);
+        if let Some(key) = client_cache_key
+            && !fields.contains_key("prompt_cache_key")
+        {
+            fields.insert("prompt_cache_key".into(), Value::String(key.into()));
+        }
+    }
+    rewritten(body, &before, &after)
+}
+
+fn merge_extra_fields(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    extra: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in extra {
+        if let (Some(existing), Some(additions)) = (
+            target
+                .get_mut(key)
+                .and_then(serde_json::Value::as_object_mut),
+            value.as_object(),
+        ) {
+            merge_extra_fields(existing, additions);
+        } else {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+pub(crate) fn client_prompt_cache_key(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    value
+        .get("prompt_cache_key")?
+        .as_str()
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+}
+
 /// 把 `set` 点名的参数写进解析出来的请求体 `v`（见 [`apply_set`]）。
 fn set_params(
     v: &mut serde_json::Value,
@@ -223,6 +275,43 @@ fn causes(e: &reqwest::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_extra_body_merges_nested_fields_and_keeps_the_outbound_cache_key() {
+        let extras = serde_json::json!({"metadata": {"project": "new", "labels": ["only"]}});
+        let provider = tw_config::Provider {
+            extra_body: extras.as_object().unwrap().clone(),
+            ..Default::default()
+        };
+        let body = Bytes::from_static(
+            br#"{"model":"demo","metadata":{"project":"old","keep":7,"labels":["old"]},"prompt_cache_key":"outbound"}"#,
+        );
+        let result = apply_extra_body(&body, Some("incoming"), &provider);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!({
+                "model": "demo",
+                "metadata": {"project": "new", "keep": 7, "labels": ["only"]},
+                "prompt_cache_key": "outbound"
+            })
+        );
+    }
+
+    #[test]
+    fn client_cache_key_is_added_only_when_explicitly_passed_to_the_outbound_request() {
+        let body = Bytes::from_static(br#"{"model": "demo"}"#);
+        let provider = tw_config::Provider::default();
+        let original = apply_extra_body(&body, None, &provider);
+        assert_eq!(original.as_ptr(), body.as_ptr());
+
+        let cache_key = client_prompt_cache_key(br#"{"prompt_cache_key":"session-1"}"#);
+        let converted = apply_extra_body(&body, cache_key.as_deref(), &provider);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&converted).unwrap()["prompt_cache_key"],
+            "session-1"
+        );
+        assert_eq!(client_prompt_cache_key(br#"{"prompt_cache_key":""}"#), None);
+    }
+
     use super::*;
 
     #[test]

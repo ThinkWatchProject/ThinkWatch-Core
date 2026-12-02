@@ -337,6 +337,7 @@ async fn overview(State(s): State<ControlState>) -> Json<tw_api::Overview> {
     };
     Json(tw_api::Overview {
         hard_route_switch: Some(true),
+        provider_request_extras: Some(true),
         // **磁盘上那一份的版本，不是正在服务的那一份。**改配置时核对的是
         // 文件（见 `ConfigManager::write`）。两者只在文件被改坏、旧配置还在
         // 服务时不一样：这时拿文件的版本去改，得到的是「文件读不懂」，而不是
@@ -515,6 +516,8 @@ fn provider_view(
         protocol: p.effective_protocol().map(Into::into),
         protocol_explicit: p.protocol.is_some(),
         forward_client_identity: p.forward_client_identity,
+        extra_body: (!p.extra_body.is_empty()).then(|| p.extra_body.clone()),
+        use_client_prompt_cache_key: p.use_client_prompt_cache_key.then_some(true),
         proxy: p.proxy.clone(),
         on_proxy_fail: p.on_proxy_fail.into(),
         models: p.models.clone(),
