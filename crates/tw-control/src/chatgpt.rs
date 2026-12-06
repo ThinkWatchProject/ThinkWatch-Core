@@ -43,9 +43,6 @@ pub mod quotas;
 
 /// 登录要在多久之内完成。和 Codex 一样是 15 分钟
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
-/// 设备码最快多久问一次「批准了没有」。服务端给的间隔比它还短就按它来 —— 问得再勤，
-/// 除了被限流没有别的效果
-const DEVICE_POLL_MIN: Duration = Duration::from_secs(3);
 /// 不指定名字时，上游叫这个
 const DEFAULT_NAME: &str = "chatgpt";
 /// 调 ChatGPT 后端接口（用量、重置卡）的超时
@@ -340,47 +337,11 @@ async fn start_device(
     let issuer = s.chatgpt.endpoints.issuer.clone();
     let http =
         client_for(s, &want.name, &want.proxy).map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
-    let asked = serde_json::json!({ "client_id": chatgpt::CLIENT_ID });
-    let resp = send(
-        &http,
-        reqwest::Method::POST,
-        &chatgpt::device_code_url(&issuer),
-        &[],
-        Some(&asked),
-    )
-    .await?;
-    let status = resp.status();
-    if status == StatusCode::NOT_FOUND {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            msg!(
-                "control.device_code_unavailable" =>
-                "This account cannot sign in with a device code yet. Sign in on this computer \
-                 instead."
-            ),
-        ));
-    }
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(fail(
-            StatusCode::BAD_GATEWAY,
-            msg!(
-                "control.device_code_failed", status = status.as_u16(), detail = brief(&text) =>
-                "Asking for a device code answered {status}: {detail}"
-            ),
-        ));
-    }
-    let code: DeviceCode = serde_json::from_str(&text).map_err(|e| {
-        fail(
-            StatusCode::BAD_GATEWAY,
-            msg!(
-                "control.device_code_unreadable", detail = e =>
-                "The answer to the device code request could not be read: {detail}"
-            ),
-        )
-    })?;
+    let code = chatgpt::device::request(&http, &issuer)
+        .await
+        .map_err(|(status, why)| fail(status, why))?;
     let id = chatgpt::new_state();
-    let user_code = code.user_code.clone();
+    let user_code = code.user_code().to_string();
     Ok((
         Current {
             status: pending(&id),
@@ -406,92 +367,32 @@ fn pending(id: &str) -> tw_api::ChatgptLoginStatus {
     }
 }
 
-/// 换来的设备码
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeviceCode {
-    /// 问「批准了没有」时要带上它
-    device_auth_id: String,
-    /// 给用户看、让他输进去的码
-    user_code: String,
-    /// 服务端让我们隔多少秒问一次。**数字和数字字符串都认**：2026-10 起它答的是 `"5"`；
-    /// 认不出来是 0，轮询时按下限来
-    #[serde(default, deserialize_with = "tw_gateway::lenient::seconds_or_zero")]
-    interval: u64,
-}
-
-/// 用户批准之后拿到的东西。verifier 是服务端生成的，原样带进换 token
-#[derive(Debug, serde::Deserialize)]
-struct Approved {
-    authorization_code: String,
-    code_verifier: String,
-}
-
-/// 等用户在另一台设备上批准。**403 和 404 都是「还没批」**，一直问到 15 分钟为止
+/// Wait for browser approval and save the same credentials as a local login.
 async fn await_device(
     s: ControlState,
     id: String,
     want: Want,
     http: reqwest::Client,
-    code: DeviceCode,
+    code: chatgpt::device::DeviceCode,
 ) {
-    let issuer = s.chatgpt.endpoints.issuer.clone();
-    let url = chatgpt::device_token_url(&issuer);
-    let asked = serde_json::json!({
-        "device_auth_id": code.device_auth_id,
-        "user_code": code.user_code,
-    });
-    let every = Duration::from_secs(code.interval).max(DEVICE_POLL_MIN);
-    let deadline = tokio::time::Instant::now() + LOGIN_TTL;
-    while tokio::time::Instant::now() < deadline {
-        let resp = match send(&http, reqwest::Method::POST, &url, &[], Some(&asked)).await {
-            Ok(r) => r,
-            Err((_, why)) => return settle(&s, &id, Err(why.0)),
-        };
-        let status = resp.status();
-        // 还没批：接着等
-        if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-            tokio::time::sleep(every).await;
-            continue;
+    let endpoints = &s.chatgpt.endpoints;
+    match chatgpt::device::wait(&http, &endpoints.issuer, &endpoints.token, code, LOGIN_TTL).await {
+        Ok(tokens) => {
+            let result = save_tokens(&s, &want.name, &want.proxy, tokens).await;
+            settle(&s, &id, result);
         }
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return settle(
-                &s,
-                &id,
-                Err(msg!(
-                    "control.chatgpt_login.device_status",
-                    status = status.as_u16(), body = brief(&text) =>
-                    "Signing in answered {status}: {body}"
-                )),
-            );
+        Err(chatgpt::device::WaitError::Failed(why)) => settle(&s, &id, Err(why)),
+        Err(chatgpt::device::WaitError::Expired) => {
+            s.chatgpt.set_status(tw_api::ChatgptLoginStatus {
+                id: id.clone(),
+                status: LoginStatus::Expired,
+                provider: None,
+                account: None,
+                error: Some(not_in_time()),
+            });
+            announce(&s, &id, LoginStatus::Expired, None, None);
         }
-        let done = match serde_json::from_str::<Approved>(&text) {
-            Ok(a) => {
-                exchange_and_save(
-                    &s,
-                    &want.name,
-                    &want.proxy,
-                    &a.authorization_code,
-                    &a.code_verifier,
-                    &chatgpt::device_redirect_uri(&issuer),
-                )
-                .await
-            }
-            Err(e) => Err(msg!(
-                "control.chatgpt_login.approval_unreadable", detail = e =>
-                "The approval response could not be read: {detail}"
-            )),
-        };
-        return settle(&s, &id, done);
     }
-    s.chatgpt.set_status(tw_api::ChatgptLoginStatus {
-        id: id.clone(),
-        status: LoginStatus::Expired,
-        provider: None,
-        account: None,
-        error: Some(not_in_time()),
-    });
-    announce(&s, &id, LoginStatus::Expired, None, None);
 }
 
 /// 十五分钟里没有完成授权
@@ -528,9 +429,6 @@ fn settle(s: &ControlState, id: &str, done: Result<(String, Option<tw_api::Accou
 }
 
 /// 出错时给用户看的那一小段响应
-fn brief(text: &str) -> String {
-    tw_secret::mask_body(text).chars().take(200).collect()
-}
 
 async fn status(
     State(s): State<ControlState>,
@@ -706,19 +604,17 @@ async fn exchange_and_save(
     let http = client_for(s, name, proxy)?;
     let tokens =
         chatgpt::exchange_code(&http, &endpoints.token, code, verifier, redirect_uri).await?;
-    let account_id = chatgpt::account(&tokens.id_token).account_id;
-    let oauth = tw_config::OAuth {
-        access: Some(tokens.access.clone()),
-        expires_at: tokens.expires_in.map(|secs| {
-            (chrono::Utc::now() + chrono::Duration::seconds(secs.min(i64::MAX as u64) as i64))
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-        }),
-        refresh: tokens.refresh.clone(),
-        endpoint: endpoints.token.clone(),
-        client_id: Some(chatgpt::CLIENT_ID.to_string()),
-        client_secret: None,
-        refresh_before: None,
-    };
+    save_tokens(s, name, proxy, tokens).await
+}
+
+async fn save_tokens(
+    s: &ControlState,
+    name: &str,
+    proxy: &str,
+    tokens: chatgpt::Tokens,
+) -> Result<(String, Option<tw_api::AccountView>), Msg> {
+    let endpoints = &s.chatgpt.endpoints;
+    let (oauth, account_id) = chatgpt::provider_credentials(&endpoints.token, &tokens);
     let name = name.to_string();
     let proxy = proxy.to_string();
     let backend = endpoints.backend.clone();
@@ -1160,22 +1056,6 @@ mod tests {
 
     /// 2026-10 起设备码接口把 `interval` 答成字符串（`"interval": "5"`），按数字读的话
     /// 整个登录停在「无法识别设备码请求的响应」
-    #[test]
-    fn the_device_code_interval_is_read_as_a_number_or_a_numeric_string() {
-        let read = |interval: &str| {
-            let text = format!(
-                r#"{{"device_auth_id": "deviceauth_1", "user_code": "ABCD-1234"{interval}}}"#
-            );
-            serde_json::from_str::<DeviceCode>(&text)
-                .expect("the device code is readable")
-                .interval
-        };
-        assert_eq!(read(r#", "interval": "5""#), 5);
-        assert_eq!(read(r#", "interval": 5"#), 5);
-        // 没给、写成别的样子：0，轮询按下限来
-        assert_eq!(read(""), 0);
-        assert_eq!(read(r#", "interval": "soon""#), 0);
-    }
 
     #[test]
     fn only_app_links_are_accepted_as_the_return_address() {

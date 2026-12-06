@@ -28,6 +28,8 @@ use sha2::{Digest, Sha256};
 use tw_dialect::ir::Dialect;
 use tw_types::{Msg, msg};
 
+pub mod device;
+
 pub use tw_config::chatgpt::{ACCOUNT_HEADER, BASE_URL, CLIENT_ID, TOKEN_ENDPOINT};
 
 /// OpenAI 的登录页和 token 端点所在
@@ -360,6 +362,29 @@ impl std::fmt::Debug for Tokens {
             .field("expires_in", &self.expires_in)
             .finish_non_exhaustive()
     }
+}
+
+/// Turn an approved ChatGPT login into the existing Core provider credential.
+pub fn provider_credentials(
+    token_endpoint: &str,
+    tokens: &Tokens,
+) -> (tw_config::OAuth, Option<String>) {
+    let oauth = tw_config::OAuth {
+        access: Some(tokens.access.clone()),
+        expires_at: tokens.expires_in.and_then(|seconds| {
+            let seconds = i64::try_from(seconds).ok()?;
+            let duration = chrono::Duration::try_seconds(seconds)?;
+            chrono::Utc::now()
+                .checked_add_signed(duration)
+                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        }),
+        refresh: tokens.refresh.clone(),
+        endpoint: token_endpoint.to_string(),
+        client_id: Some(CLIENT_ID.to_string()),
+        client_secret: None,
+        refresh_before: None,
+    };
+    (oauth, account(&tokens.id_token).account_id)
 }
 
 /// 用授权码换令牌。
