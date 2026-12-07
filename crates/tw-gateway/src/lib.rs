@@ -73,6 +73,7 @@ pub mod translate;
 pub mod upstream_limits;
 pub mod wire;
 pub mod ws;
+pub mod zai;
 
 pub use access::{AllowList, Cidr};
 pub use clientprobe::{ProbeKind, classify};
@@ -85,7 +86,7 @@ pub use l1::{
 pub use l3::{Estimate, L3Result};
 pub use limits::Gate;
 pub use listen::{Listening, bind_failure, serve_at};
-pub use outbound::{client_for_provider, public_client};
+pub use outbound::{client_for_provider, public_client, with_provider_proxy};
 pub use probe::{ModelList, ProbeResult, probe, probe_bedrock};
 pub use quote::Quote;
 pub use server::{router, serve};

@@ -134,8 +134,16 @@ pub(crate) fn apply_extra_body(
     client_cache_key: Option<&str>,
     provider: &tw_config::Provider,
 ) -> Bytes {
+    apply_extra_body_fields(body, client_cache_key, &provider.extra_body)
+}
+
+pub fn apply_extra_body_fields(
+    body: &Bytes,
+    client_cache_key: Option<&str>,
+    extra_body: &serde_json::Map<String, serde_json::Value>,
+) -> Bytes {
     use serde_json::Value;
-    if provider.extra_body.is_empty() && client_cache_key.is_none() {
+    if extra_body.is_empty() && client_cache_key.is_none() {
         return body.clone();
     }
     let Ok(before @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
@@ -143,7 +151,7 @@ pub(crate) fn apply_extra_body(
     };
     let mut after = before.clone();
     if let Some(fields) = after.as_object_mut() {
-        merge_extra_fields(fields, &provider.extra_body);
+        merge_extra_fields(fields, extra_body);
         if let Some(key) = client_cache_key
             && !fields.contains_key("prompt_cache_key")
         {

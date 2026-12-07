@@ -671,6 +671,42 @@ impl ValidationError {
     }
 }
 
+/// The first extra field that would override a gateway-managed request value.
+pub fn managed_extra_body_field(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&'static str> {
+    const MANAGED_BODY_FIELDS: &[&str] = &[
+        "model",
+        "stream",
+        "stream_options",
+        "type",
+        "messages",
+        "input",
+        "contents",
+        "instructions",
+        "system",
+        "systemInstruction",
+        "system_instruction",
+        "tools",
+        "tool_choice",
+        "toolConfig",
+        "tool_config",
+        "previous_response_id",
+        "max_tokens",
+        "max_completion_tokens",
+        "max_output_tokens",
+        "generationConfig",
+        "generation_config",
+        "thinking",
+        "reasoning",
+        "reasoning_effort",
+    ];
+    MANAGED_BODY_FIELDS
+        .iter()
+        .copied()
+        .find(|&field| fields.contains_key(field))
+}
+
 pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
     crate::web_tools::validate(cfg).map_err(ValidationError::WebTools)?;
     // 版本检查放在最前面：一个来自更新版本的配置，我们对它的任何
@@ -719,39 +755,10 @@ pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
                 name: p.name.clone(),
             });
         }
-        const MANAGED_BODY_FIELDS: &[&str] = &[
-            "model",
-            "stream",
-            "stream_options",
-            "type",
-            "messages",
-            "input",
-            "contents",
-            "instructions",
-            "system",
-            "systemInstruction",
-            "system_instruction",
-            "tools",
-            "tool_choice",
-            "toolConfig",
-            "tool_config",
-            "previous_response_id",
-            "max_tokens",
-            "max_completion_tokens",
-            "max_output_tokens",
-            "generationConfig",
-            "generation_config",
-            "thinking",
-            "reasoning",
-            "reasoning_effort",
-        ];
-        if let Some(field) = MANAGED_BODY_FIELDS
-            .iter()
-            .find(|&&field| p.extra_body.contains_key(field))
-        {
+        if let Some(field) = managed_extra_body_field(&p.extra_body) {
             return Err(ValidationError::ManagedExtraBodyField {
                 name: p.name.clone(),
-                field: (*field).into(),
+                field: field.into(),
             });
         }
         p.check_credential()
