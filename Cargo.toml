@@ -169,7 +169,7 @@ tracing = "0.1"
 metrics = "0.24"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-chrono = { version = "0.4", features = ["serde"] }
+jiff = "0.2.37"
 arc-swap = "1"
 blake3 = "1"
 # PKCE 的 S256。版本跟着 reqwest 的传递依赖走，不引新的树

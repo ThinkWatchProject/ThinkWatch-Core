@@ -178,8 +178,10 @@ mod tests {
         let w = &q.windows[0];
         assert_eq!(w.window, "5h");
         assert!(w.rejected());
-        let utc = chrono::DateTime::parse_from_rfc3339("2099-10-03T00:23:14Z").unwrap();
-        assert_eq!(w.resets_at_ms, Some(utc.timestamp_millis() as u64));
+        let utc = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp("2099-10-03T00:23:14Z")
+            .unwrap();
+        assert_eq!(w.resets_at_ms, Some(utc.as_millisecond() as u64));
 
         let mut exhausted = 0;
         s.note_glm_exhausted(8, "glm", FIVE_HOURS);

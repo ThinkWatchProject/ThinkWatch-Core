@@ -73,9 +73,10 @@ fn http_failure(status: reqwest::StatusCode, headers: &http::HeaderMap) -> Msg {
         && let Some(value) = headers.get("retry-after").and_then(|v| v.to_str().ok())
     {
         let seconds = value.trim().parse::<u64>().ok().or_else(|| {
-            chrono::DateTime::parse_from_rfc2822(value)
+            jiff::fmt::rfc2822::DateTimeParser::new()
+                .parse_timestamp(value)
                 .ok()
-                .map(|at| (at.timestamp() - chrono::Utc::now().timestamp()).max(0) as u64)
+                .map(|at| (at.as_second() - jiff::Timestamp::now().as_second()).max(0) as u64)
         });
         if let Some(seconds) = seconds {
             failure
@@ -710,8 +711,13 @@ mod tests {
             http_failure(reqwest::StatusCode::TOO_MANY_REQUESTS, &headers).arg("retry_after_secs"),
             "120"
         );
-        let future = chrono::Utc::now() + chrono::Duration::minutes(2);
-        headers.insert("retry-after", future.to_rfc2822().parse().unwrap());
+        let future = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(120))
+            .unwrap();
+        let header = jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_string(&future)
+            .unwrap();
+        headers.insert("retry-after", header.parse().unwrap());
         let seconds: u64 = http_failure(reqwest::StatusCode::SERVICE_UNAVAILABLE, &headers)
             .arg("retry_after_secs")
             .parse()

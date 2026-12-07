@@ -199,9 +199,10 @@ fn parse_reset(v: &str, now_ms: u64) -> Option<u64> {
         Ok(n) if n >= EPOCH_SECONDS => n.checked_mul(1000)?,
         Ok(secs) => after(now_ms, secs),
         // `2026-09-09T12:00:00Z`
-        Err(_) => chrono::DateTime::parse_from_rfc3339(v)
+        Err(_) => jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp(v)
             .ok()?
-            .timestamp_millis()
+            .as_millisecond()
             .try_into()
             .ok()?,
     };
@@ -396,11 +397,11 @@ mod tests {
 
     #[test]
     fn an_rfc3339_reset_timestamp_is_taken_as_the_moment_it_names() {
-        let then = chrono::DateTime::from_timestamp_millis((NOW + 3_600_000) as i64).unwrap();
+        let then = jiff::Timestamp::from_millisecond((NOW + 3_600_000) as i64).unwrap();
         let q = from_headers(
             &headers_at(&[
                 ("anthropic-ratelimit-unified-5h-utilization", "50"),
-                ("anthropic-ratelimit-unified-5h-reset", &then.to_rfc3339()),
+                ("anthropic-ratelimit-unified-5h-reset", &then.to_string()),
             ]),
             NOW,
         );
@@ -425,11 +426,11 @@ mod tests {
     /// 已经过去的时刻不是一个倒计时：那个窗口已经重置过了，这一份额度是旧的。
     #[test]
     fn a_reset_moment_already_past_is_none() {
-        let past = chrono::DateTime::from_timestamp_millis((NOW - 60_000) as i64).unwrap();
+        let past = jiff::Timestamp::from_millisecond((NOW - 60_000) as i64).unwrap();
         let q = from_headers(
             &headers_at(&[
                 ("anthropic-ratelimit-unified-5h-utilization", "50"),
-                ("anthropic-ratelimit-unified-5h-reset", &past.to_rfc3339()),
+                ("anthropic-ratelimit-unified-5h-reset", &past.to_string()),
             ]),
             NOW,
         );

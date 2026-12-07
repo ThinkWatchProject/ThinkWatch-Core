@@ -9,6 +9,14 @@ fn fast() {
     TEST_WORK_FACTOR.store(10, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[allow(
+    deprecated,
+    reason = "Exercise the format written by existing ThinkWatch versions"
+)]
+fn legacy_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
 fn sample() -> Pack {
     let mut plugins = BTreeMap::new();
     plugins.insert(
@@ -37,7 +45,7 @@ fn sample() -> Pack {
 fn a_pack_reads_back_exactly_as_written_with_each_seal() {
     fast();
     let pack = sample();
-    let id = age::x25519::Identity::generate();
+    let id = legacy_identity();
     let recipient = id.to_public();
     for (seal, unseal) in [
         (Seal::None, Unseal::None),
@@ -79,9 +87,9 @@ fn opening_an_encrypted_pack_needs_the_right_secret() {
     fast();
     let pack = sample();
     let by_pass = write(&pack, Seal::Passphrase("right one")).unwrap();
-    let id = age::x25519::Identity::generate();
+    let id = legacy_identity();
     let by_key = write(&pack, Seal::Recipient(&id.to_public())).unwrap();
-    let other = age::x25519::Identity::generate();
+    let other = legacy_identity();
     let cases: Vec<(&[u8], Unseal, PackError)> = vec![
         (&by_pass, Unseal::None, PackError::NeedPassphrase),
         (
@@ -347,7 +355,7 @@ fn a_strict_read_refuses_a_plain_pack_when_a_key_is_given() {
     fast();
     let pack = sample();
     let plain = write(&pack, Seal::None).unwrap();
-    let id = age::x25519::Identity::generate();
+    let id = legacy_identity();
     let sealed = write(&pack, Seal::Recipient(&id.to_public())).unwrap();
     assert_eq!(
         read_strict(&plain, Unseal::Identity(&id)).unwrap_err(),

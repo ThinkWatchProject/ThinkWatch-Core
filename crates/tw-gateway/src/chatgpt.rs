@@ -372,13 +372,7 @@ pub fn provider_credentials(
 ) -> (tw_config::OAuth, Option<String>) {
     let oauth = tw_config::OAuth {
         access: Some(tokens.access.clone()),
-        expires_at: tokens.expires_in.and_then(|seconds| {
-            let seconds = i64::try_from(seconds).ok()?;
-            let duration = chrono::Duration::try_seconds(seconds)?;
-            chrono::Utc::now()
-                .checked_add_signed(duration)
-                .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        }),
+        expires_at: tokens.expires_in.and_then(crate::oauth::expires_at_in),
         refresh: tokens.refresh.clone(),
         endpoint: token_endpoint.to_string(),
         client_id: Some(CLIENT_ID.to_string()),

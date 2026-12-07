@@ -6,7 +6,10 @@
 //! 时钟可以换：测试要把时间拨到零点前一秒、拨过周一、拨过一号，还要让滚动窗口的等待
 //! 跟着 tokio 的假时间走。
 
-use chrono::{Datelike, Days, NaiveDate, NaiveTime, TimeZone};
+use jiff::{
+    Span, Timestamp,
+    tz::{Offset, TimeZone},
+};
 use tw_config::LimitPer;
 
 pub trait Clock: Send + Sync + 'static {
@@ -30,17 +33,17 @@ impl Clock for SystemClock {
             .unwrap_or(0)
     }
     fn period(&self, per: LimitPer, at_ms: i64) -> (i64, i64) {
-        period_in(&chrono::Local, per, at_ms)
+        period_in(&TimeZone::system(), per, at_ms)
     }
     fn show(&self, at_ms: i64) -> String {
-        show_in(&chrono::Local, at_ms)
+        show_in(&TimeZone::system(), at_ms)
     }
 }
 
 /// 测试用的时钟：固定的时区，时间从 `base_ms` 起跟着 tokio 的时钟走 —— 测试里
 /// `tokio::time::pause` 之后 `advance` 多少，它就走多少，滚动窗口的等待也一起快进。
 pub struct TestClock {
-    offset: chrono::FixedOffset,
+    zone: TimeZone,
     base_ms: i64,
     start: tokio::time::Instant,
 }
@@ -49,7 +52,7 @@ impl TestClock {
     /// `offset_secs`：时区比 UTC 快多少秒（东八区是 `8 * 3600`）
     pub fn new(base_ms: i64, offset_secs: i32) -> Self {
         Self {
-            offset: chrono::FixedOffset::east_opt(offset_secs).expect("a valid offset"),
+            zone: TimeZone::fixed(Offset::from_seconds(offset_secs).expect("a valid offset")),
             base_ms,
             start: tokio::time::Instant::now(),
         }
@@ -61,70 +64,57 @@ impl Clock for TestClock {
         self.base_ms + self.start.elapsed().as_millis() as i64
     }
     fn period(&self, per: LimitPer, at_ms: i64) -> (i64, i64) {
-        period_in(&self.offset, per, at_ms)
+        period_in(&self.zone, per, at_ms)
     }
     fn show(&self, at_ms: i64) -> String {
-        show_in(&self.offset, at_ms)
+        show_in(&self.zone, at_ms)
     }
 }
 
-fn show_in<Tz: TimeZone>(tz: &Tz, at_ms: i64) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    match tz.timestamp_millis_opt(at_ms).single() {
-        Some(t) => t.format("%Y-%m-%d %H:%M %:z").to_string(),
-        None => at_ms.to_string(),
-    }
+fn show_in(tz: &TimeZone, at_ms: i64) -> String {
+    Timestamp::from_millisecond(at_ms)
+        .map(|t| {
+            t.to_zoned(tz.clone())
+                .strftime("%Y-%m-%d %H:%M %:z")
+                .to_string()
+        })
+        .unwrap_or_else(|_| at_ms.to_string())
 }
 
 /// Compute period boundaries consistently across deployments in UTC.
 pub fn utc_period(per: LimitPer, at_ms: i64) -> (i64, i64) {
-    period_in(&chrono::Utc, per, at_ms)
+    period_in(&TimeZone::UTC, per, at_ms)
 }
 
 /// 某一刻所在的那一期，按时区 `tz`。周从周一开始。
-pub(crate) fn period_in<Tz: TimeZone>(tz: &Tz, per: LimitPer, at_ms: i64) -> (i64, i64) {
+pub(crate) fn period_in(tz: &TimeZone, per: LimitPer, at_ms: i64) -> (i64, i64) {
     if let Some(w) = per.rolling_ms() {
-        return (at_ms - w, at_ms);
+        return (at_ms.saturating_sub(w), at_ms);
     }
-    let Some(t) = tz.timestamp_millis_opt(at_ms).single() else {
-        return (at_ms, at_ms + 86_400_000);
-    };
-    let d = t.date_naive();
-    let (start, end) = match per {
-        LimitPer::Week => {
-            let s = d - Days::new(u64::from(d.weekday().num_days_from_monday()));
-            (s, s + Days::new(7))
-        }
-        LimitPer::Month => {
-            let s = d.with_day(1).unwrap_or(d);
-            let e = if s.month() == 12 {
-                NaiveDate::from_ymd_opt(s.year() + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(s.year(), s.month() + 1, 1)
-            };
-            (s, e.unwrap_or(s + Days::new(31)))
-        }
-        _ => (d, d + Days::new(1)),
-    };
-    (midnight(tz, start), midnight(tz, end))
+    calendar_period(tz, per, at_ms).unwrap_or((at_ms, at_ms.saturating_add(86_400_000)))
 }
 
-/// 这一天零点，Unix 毫秒。
-///
-/// **夏令时在零点切换的地方，零点可能不存在**（时钟从 23:59 直接跳到 01:00）：那一天
-/// 从跳过去之后的第一刻算起。零点出现两次的（往回拨），从第一次算起。
-fn midnight<Tz: TimeZone>(tz: &Tz, d: NaiveDate) -> i64 {
-    let at = d.and_time(NaiveTime::MIN);
-    for hours in 0..=3 {
-        let local = at + chrono::Duration::hours(hours);
-        if let Some(t) = tz.from_local_datetime(&local).earliest() {
-            return t.timestamp_millis();
+fn calendar_period(tz: &TimeZone, per: LimitPer, at_ms: i64) -> Option<(i64, i64)> {
+    let date = Timestamp::from_millisecond(at_ms)
+        .ok()?
+        .to_zoned(tz.clone())
+        .date();
+    let (start, end) = match per {
+        LimitPer::Week => {
+            let monday = date
+                .checked_sub(Span::new().days(date.weekday().to_monday_zero_offset()))
+                .ok()?;
+            (monday, monday.checked_add(Span::new().days(7)).ok()?)
         }
-    }
-    // 找不到就按 UTC 算：只差几个小时，总比不算好
-    at.and_utc().timestamp_millis()
+        LimitPer::Month => (date.first_of_month(), date.last_of_month().tomorrow().ok()?),
+        _ => (date, date.tomorrow().ok()?),
+    };
+    // Jiff takes the first occurrence of an ambiguous midnight and
+    // pushes a nonexistent midnight forward through the offset change.
+    let midnight = |date: jiff::civil::Date| {
+        Some(date.to_zoned(tz.clone()).ok()?.timestamp().as_millisecond())
+    };
+    Some((midnight(start)?, midnight(end)?))
 }
 
 #[cfg(test)]
@@ -134,12 +124,8 @@ mod tests {
     /// 2026-10-05 是周一。东八区的那一天从前一天 16:00 UTC 起
     #[test]
     fn a_day_a_week_and_a_month_start_at_local_midnight() {
-        let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-        let at = |s: &str| {
-            chrono::DateTime::parse_from_rfc3339(s)
-                .unwrap()
-                .timestamp_millis()
-        };
+        let tz = TimeZone::fixed(Offset::constant(8));
+        let at = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
         // 周三中午
         let now = at("2026-10-07T12:00:00+08:00");
         assert_eq!(
@@ -184,11 +170,35 @@ mod tests {
     }
 
     #[test]
+    fn a_day_uses_the_first_real_midnight_through_an_offset_change() {
+        let zone = TimeZone::get("America/Havana").unwrap();
+        let ms = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
+        let spring = ms("2026-03-08T12:00:00-04:00");
+        assert_eq!(
+            period_in(&zone, LimitPer::Day, spring),
+            (
+                ms("2026-03-08T01:00:00-04:00"),
+                ms("2026-03-09T00:00:00-04:00")
+            )
+        );
+
+        let autumn = ms("2026-11-01T12:00:00-05:00");
+        assert_eq!(
+            period_in(&zone, LimitPer::Day, autumn),
+            (
+                ms("2026-11-01T00:00:00-04:00"),
+                ms("2026-11-02T00:00:00-05:00")
+            )
+        );
+    }
+
+    #[test]
     fn a_moment_is_shown_with_its_offset() {
-        let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-        let ms = chrono::DateTime::parse_from_rfc3339("2026-10-06T00:00:00+08:00")
+        let tz = TimeZone::fixed(Offset::constant(8));
+        let ms = "2026-10-06T00:00:00+08:00"
+            .parse::<Timestamp>()
             .unwrap()
-            .timestamp_millis();
+            .as_millisecond();
         assert_eq!(show_in(&tz, ms), "2026-10-06 00:00 +08:00");
     }
 }

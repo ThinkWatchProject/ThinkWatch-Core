@@ -578,10 +578,12 @@ async fn a_browser_login_writes_the_account_into_the_config_and_hands_back_to_th
     assert_eq!(o.access.as_deref(), Some(at_login().as_str()));
     assert_eq!(o.endpoint, b.endpoints.token);
     assert_eq!(o.client_id.as_deref(), Some(CLIENT_ID));
-    let expires = chrono::DateTime::parse_from_rfc3339(o.expires_at.as_deref().unwrap()).unwrap();
-    let left = expires.with_timezone(&chrono::Utc) - chrono::Utc::now();
+    let expires = jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp(o.expires_at.as_deref().unwrap())
+        .unwrap();
+    let left = expires.duration_since(jiff::Timestamp::now());
     assert!(
-        (left.num_seconds() - 864000).abs() < 60,
+        (left.as_secs() - 864000).abs() < 60,
         "过期时间应当是十天后：{expires}"
     );
     assert_eq!(

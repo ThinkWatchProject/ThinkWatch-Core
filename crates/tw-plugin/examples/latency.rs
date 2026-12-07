@@ -190,7 +190,7 @@ fn big_view(target: usize) -> Value {
             .collect::<Vec<_>>()
             .join(" ");
         size += text.len() + 100;
-        messages.push(json!({ "key": format!("m{i}"), "role": if i % 2 == 0 { "user" } else { "assistant" },
+        messages.push(json!({ "key": format!("m{i}"), "role": if i.is_multiple_of(2) { "user" } else { "assistant" },
                               "parts": [ { "key": format!("p{i}"), "type": "text", "text": text } ] }));
         i += 1;
     }

@@ -315,7 +315,12 @@ pub async fn read(
         BalanceSource::Thinkwatch => parsed(parse::thinkwatch(&known_or("/v1/usage").await?)),
         BalanceSource::Newapi => {
             let subscription = known_or("/v1/dashboard/billing/subscription").await?;
-            let usage = get(&newapi_usage_path(chrono::Utc::now().date_naive())).await?;
+            let usage = get(&newapi_usage_path(
+                jiff::Timestamp::now()
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .date(),
+            ))
+            .await?;
             // 账单接口的数按站点的额度显示方式折算（美元、人民币或者 token），回答里不说是
             // 哪一种：问站点的状态接口。它是公开的，不带凭据。答了话却说不出来的，单位是
             // 「不知道」；没问成的这一次就没读成，留着上一次读到的
@@ -331,14 +336,10 @@ pub async fn read(
 
 /// New API 的用量接口要一个日期范围。它算的是这把密钥一共用了多少，范围给宽一些：
 /// 一百天前到明天
-fn newapi_usage_path(today: chrono::NaiveDate) -> String {
-    let start = today - chrono::Days::new(100);
-    let end = today + chrono::Days::new(1);
-    format!(
-        "/v1/dashboard/billing/usage?start_date={}&end_date={}",
-        start.format("%Y-%m-%d"),
-        end.format("%Y-%m-%d")
-    )
+fn newapi_usage_path(today: jiff::civil::Date) -> String {
+    let start = today - jiff::Span::new().days(100);
+    let end = today + jiff::Span::new().days(1);
+    format!("/v1/dashboard/billing/usage?start_date={start}&end_date={end}")
 }
 
 /// 做一步：要先认来源的先认，认出来了接着读。交回这一次的结果（给 [`tracker::Claim::settle`]）
@@ -498,7 +499,7 @@ mod tests {
 
     #[test]
     fn newapi_usage_asks_for_a_wide_range() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+        let today = jiff::civil::date(2026, 10, 10);
         assert_eq!(
             newapi_usage_path(today),
             "/v1/dashboard/billing/usage?start_date=2026-07-02&end_date=2026-10-11"

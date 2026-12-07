@@ -1015,9 +1015,10 @@ struct JumpClock {
 
 impl JumpClock {
     fn new() -> Arc<Self> {
-        let noon = chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:00+08:00")
+        let noon = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp("2026-10-05T12:00:00+08:00")
             .unwrap()
-            .timestamp_millis();
+            .as_millisecond();
         Arc::new(Self {
             base: tw_gateway::key_limits::TestClock::new(noon, 8 * 3600),
             extra: Default::default(),

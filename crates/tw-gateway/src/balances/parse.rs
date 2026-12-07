@@ -34,8 +34,8 @@ fn moment(v: &Value) -> Option<u64> {
     match v {
         Value::String(s) if !s.trim().is_empty() => {
             let s = s.trim();
-            if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
-                return u64::try_from(t.timestamp_millis()).ok().filter(|t| *t > 0);
+            if let Ok(t) = jiff::fmt::temporal::DateTimeParser::new().parse_timestamp(s) {
+                return u64::try_from(t.as_millisecond()).ok().filter(|t| *t > 0);
             }
             number(v).and_then(stamp)
         }
@@ -429,9 +429,10 @@ mod tests {
     }
 
     fn ms(rfc3339: &str) -> u64 {
-        chrono::DateTime::parse_from_rfc3339(rfc3339)
+        jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp(rfc3339)
             .unwrap()
-            .timestamp_millis() as u64
+            .as_millisecond() as u64
     }
 
     // ------------------------------------------------------------ OpenRouter

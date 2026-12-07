@@ -268,6 +268,10 @@ impl Counts {
 pub enum Seal<'a> {
     None,
     Passphrase(&'a str),
+    #[allow(
+        deprecated,
+        reason = "Existing ThinkWatch sync locations use X25519 keys"
+    )]
     Recipient(&'a age::x25519::Recipient),
 }
 

@@ -469,10 +469,7 @@ async fn a_refresh_saves_the_new_table_and_prices_with_it_straight_away() {
     let status = &r["status"];
     assert_eq!(status["source"], "fetched");
     assert_eq!(status["models"], 2);
-    assert_eq!(
-        status["date"],
-        chrono::Local::now().format("%Y-%m-%d").to_string()
-    );
+    assert_eq!(status["date"], jiff::Zoned::now().date().to_string());
     assert!(status["checked_at_ms"].as_u64().is_some(), "{r}");
     assert!(status.get("error").is_none(), "{r}");
 

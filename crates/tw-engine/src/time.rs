@@ -27,7 +27,7 @@ const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 impl LocalTime {
     /// 此刻，按 core 所在机器的时区。
     pub fn now() -> Self {
-        Self::from(chrono::Local::now())
+        Self::from(jiff::Zoned::now().datetime())
     }
 
     /// 某一天、某一刻。`weekday` 0 = 周一；超出范围的按 7 取余、分钟封顶到 23:59。
@@ -39,12 +39,11 @@ impl LocalTime {
     }
 }
 
-impl<Tz: chrono::TimeZone> From<chrono::DateTime<Tz>> for LocalTime {
-    fn from(t: chrono::DateTime<Tz>) -> Self {
-        use chrono::{Datelike, Timelike};
+impl From<jiff::civil::DateTime> for LocalTime {
+    fn from(t: jiff::civil::DateTime) -> Self {
         Self {
-            weekday: t.weekday().num_days_from_monday() as u8,
-            minute: (t.hour() * 60 + t.minute()) as u16,
+            weekday: t.weekday().to_monday_zero_offset() as u8,
+            minute: u16::from(t.hour() as u8) * 60 + u16::from(t.minute() as u8),
         }
     }
 }
@@ -347,17 +346,18 @@ mod tests {
     }
 
     #[test]
-    fn a_local_time_comes_from_a_chrono_date_in_its_own_zone() {
-        use chrono::TimeZone;
+    fn a_local_time_comes_from_a_date_in_its_own_zone() {
+        use jiff::{
+            Timestamp,
+            tz::{Offset, TimeZone},
+        };
         // 2026-10-10 是周六
-        let t = chrono::FixedOffset::east_opt(8 * 3600)
-            .unwrap()
-            .with_ymd_and_hms(2026, 10, 10, 9, 5, 0)
-            .unwrap();
-        assert_eq!(LocalTime::from(t), at("sat", "09:05"));
+        let t: Timestamp = "2026-10-10T09:05:00+08:00".parse().unwrap();
+        let local = t.to_zoned(TimeZone::fixed(Offset::from_seconds(8 * 3600).unwrap()));
+        assert_eq!(LocalTime::from(local.datetime()), at("sat", "09:05"));
         // 同一瞬间在 UTC 还是周六凌晨一点多
         assert_eq!(
-            LocalTime::from(t.with_timezone(&chrono::Utc)),
+            LocalTime::from(t.to_zoned(TimeZone::UTC).datetime()),
             at("sat", "01:05")
         );
     }

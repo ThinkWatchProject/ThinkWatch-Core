@@ -195,9 +195,10 @@ pub fn retry_after(headers: &HeaderMap, now_ms: u64) -> Option<Duration> {
     let left = match v.parse::<u64>() {
         Ok(secs) => Duration::from_secs(secs),
         Err(_) => {
-            let at = chrono::DateTime::parse_from_rfc2822(v)
+            let at = jiff::fmt::rfc2822::DateTimeParser::new()
+                .parse_timestamp(v)
                 .ok()?
-                .timestamp_millis();
+                .as_millisecond();
             Duration::from_millis(u64::try_from(at).ok()?.checked_sub(now_ms)?)
         }
     };
@@ -487,9 +488,9 @@ mod tests {
         // 照 0 秒暂停等于不暂停：当没说，按退避算
         let h = headers(&[("retry-after", "0")]);
         assert_eq!(retry_after(&h, NOW), None);
-        let past = chrono::DateTime::from_timestamp_millis((NOW - 5_000) as i64)
-            .unwrap()
-            .to_rfc2822();
+        let past = jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_string(&jiff::Timestamp::from_millisecond((NOW - 5_000) as i64).unwrap())
+            .unwrap();
         assert_eq!(retry_after(&headers(&[("retry-after", &past)]), NOW), None);
         let body = |d: &str| format!(r#"{{"error":{{"details":[{{"retryDelay":"{d}"}}]}}}}"#);
         assert_eq!(retry_delay_in_body(body("0s").as_bytes()), None);
@@ -507,9 +508,9 @@ mod tests {
 
     #[test]
     fn retry_after_reads_an_http_date() {
-        let at = chrono::DateTime::from_timestamp_millis((NOW + 90_000) as i64)
-            .unwrap()
-            .to_rfc2822();
+        let at = jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_string(&jiff::Timestamp::from_millisecond((NOW + 90_000) as i64).unwrap())
+            .unwrap();
         let h = headers(&[("retry-after", &at)]);
         assert_eq!(retry_after(&h, NOW), Some(Duration::from_secs(90)));
     }

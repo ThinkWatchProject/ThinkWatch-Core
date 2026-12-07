@@ -214,8 +214,10 @@ async fn a_used_up_quota_in_a_429_is_reported_and_the_quota_is_asked() {
     };
     assert_eq!(window, "5h");
     // 额度接口没说，才用消息里的北京时间
-    let utc = chrono::DateTime::parse_from_rfc3339("2099-10-03T00:23:14Z").unwrap();
-    assert_eq!(resets_at, Some(utc.timestamp_millis() as u64));
+    let utc = jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp("2099-10-03T00:23:14Z")
+        .unwrap();
+    assert_eq!(resets_at, Some(utc.as_millisecond() as u64));
 
     // 有请求去了这一家：顺手问了一次额度
     let asked = async {
