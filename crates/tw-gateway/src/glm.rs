@@ -77,6 +77,25 @@ pub enum Answer {
     Failed,
 }
 
+/// Fetch the current GLM Coding Plan windows with the provider's own key.
+pub async fn read(http: &reqwest::Client, url: &str, key: &str) -> Answer {
+    let sent = http
+        .get(url)
+        .header(reqwest::header::AUTHORIZATION, key)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await;
+    let Ok(r) = sent else {
+        return Answer::Failed;
+    };
+    let status = r.status().as_u16();
+    match r.bytes().await {
+        Ok(body) => parse(status, &body, crate::server::now_ms()),
+        Err(_) => Answer::Failed,
+    }
+}
+
 /// 读额度接口的回答。`now_ms`：收到回答的时刻，用来筛掉说不通的重置时刻。
 ///
 /// 成败只看 `success` 和 `code`。**`msg` 随语言变**（「当前用户不存在coding plan」），
@@ -280,13 +299,13 @@ fn reset_in(message: &str) -> Option<u64> {
     };
     let at = (0..bytes.len().checked_sub(LEN - 1)?).find(|&i| shape(&bytes[i..i + LEN]))?;
     // 这一段全是 ASCII，切在哪儿都是字符边界
-    let naive =
-        chrono::NaiveDateTime::parse_from_str(&message[at..at + LEN], "%Y-%m-%d %H:%M:%S").ok()?;
-    let beijing = chrono::FixedOffset::east_opt(8 * 3600)?;
-    naive
-        .and_local_timezone(beijing)
-        .single()?
-        .timestamp_millis()
+    let local =
+        jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", &message[at..at + LEN]).ok()?;
+    let beijing = jiff::tz::Offset::constant(8);
+    beijing
+        .to_timestamp(local)
+        .ok()?
+        .as_millisecond()
         .try_into()
         .ok()
 }
@@ -702,8 +721,10 @@ mod tests {
         assert_eq!(e.code, 1308);
         assert_eq!(e.window, Some("5h"));
         // 北京时间 08:23:14 是 UTC 00:23:14
-        let utc = chrono::DateTime::parse_from_rfc3339("2025-10-03T00:23:14Z").unwrap();
-        assert_eq!(e.resets_at_ms, Some(utc.timestamp_millis() as u64));
+        let utc = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp("2025-10-03T00:23:14Z")
+            .unwrap();
+        assert_eq!(e.resets_at_ms, Some(utc.as_millisecond() as u64));
     }
 
     #[test]
@@ -715,8 +736,10 @@ mod tests {
         .unwrap();
         assert_eq!(e.code, 1310);
         assert_eq!(e.window, Some("weekly"));
-        let utc = chrono::DateTime::parse_from_rfc3339("2025-10-06T02:00:00Z").unwrap();
-        assert_eq!(e.resets_at_ms, Some(utc.timestamp_millis() as u64));
+        let utc = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp("2025-10-06T02:00:00Z")
+            .unwrap();
+        assert_eq!(e.resets_at_ms, Some(utc.as_millisecond() as u64));
     }
 
     #[test]

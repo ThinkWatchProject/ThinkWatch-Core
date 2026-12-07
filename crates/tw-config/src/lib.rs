@@ -1435,7 +1435,10 @@ pub use security::{
 };
 // Billing 在本文件里定义，这里不必再导出
 pub use store::{Fingerprint, Loaded, StoreError, version_of};
-pub use validate::{check_aliases, check_manual_models, check_model_spec, validate};
+pub use validate::{
+    check_aliases, check_manual_models, check_model_spec, check_provider_limits,
+    managed_extra_body_field, validate,
+};
 
 pub fn default_path() -> PathBuf {
     tw_api::data::dir().join("config.yaml")

@@ -295,9 +295,9 @@ fn openai_model(id: &str, meta: &ModelMeta) -> serde_json::Value {
 /// [`family_tier`]），配置里写的 `sonnet` 这样的简称靠它解析。**只看模型名**，
 /// 名字里看不出是 Claude 的一律不标 —— 把别家的模型标成 Claude 是在替客户端撒谎。
 fn anthropic_model(id: &str, meta: &ModelMeta) -> serde_json::Value {
-    let created_at = chrono::DateTime::from_timestamp(RELEASED_AT, 0)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let created_at = jiff::Timestamp::from_second(RELEASED_AT)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .to_string();
     let mut m = openai_model(id, meta);
     m["type"] = "model".into();
     m["display_name"] = display_name(id).unwrap_or_else(|| id.to_string()).into();

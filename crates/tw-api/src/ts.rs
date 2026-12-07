@@ -100,6 +100,9 @@ pub fn typescript() -> String {
         "export const CONTROL_API_VERSION = {};\n\n",
         crate::CONTROL_API_VERSION
     ));
+    out.push_str("export const PROVIDER_PRESETS = ");
+    out.push_str(crate::PROVIDER_PRESETS_JSON.trim());
+    out.push_str(" as const;\n\n");
     for (_, decl) in c.decls.values() {
         out.push_str(decl);
         out.push_str("\n\n");

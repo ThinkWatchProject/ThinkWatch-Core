@@ -2649,7 +2649,7 @@ async fn a_last_stream_quota_error_uses_the_reported_reset() {
                     "120".parse().unwrap(),
                 ),
             ]);
-            let now = chrono::Utc::now().timestamp_millis() as u64;
+            let now = jiff::Timestamp::now().as_millisecond() as u64;
             state.record_quota(0, "second", tw_gateway::quota::from_headers(&headers, now));
         }
         assert_eq!(last_stream(gw).await, body);

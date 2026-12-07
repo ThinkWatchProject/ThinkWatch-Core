@@ -385,14 +385,13 @@ fn cmd_config(path: &Path, what: ConfigCmd) -> Result<()> {
 
 /// 给人看的时间。**本地时区** —— UTC 时间戳在一个桌面工具里没有意义。
 fn fmt_time(ms: u64) -> String {
-    let secs = (ms / 1000) as i64;
-    match chrono::DateTime::from_timestamp(secs, 0) {
-        Some(t) => t
-            .with_timezone(&chrono::Local)
-            .format("%m-%d %H:%M:%S")
-            .to_string(),
-        None => "?".to_string(),
-    }
+    jiff::Timestamp::from_second((ms / 1000) as i64)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "?".to_string())
 }
 
 /// L1 测速。**逐个测，不并发** —— 六条线一起抢带宽测出来的

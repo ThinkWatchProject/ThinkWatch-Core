@@ -115,8 +115,9 @@ fn saved_at(path: &Path) -> Option<SystemTime> {
 }
 
 fn local_date(t: SystemTime) -> String {
-    let dt: chrono::DateTime<chrono::Local> = t.into();
-    dt.format("%Y-%m-%d").to_string()
+    jiff::Timestamp::try_from(t)
+        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).date().to_string())
+        .unwrap_or_default()
 }
 
 fn millis(t: SystemTime) -> u64 {

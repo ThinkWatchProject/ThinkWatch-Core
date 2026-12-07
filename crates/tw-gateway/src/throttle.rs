@@ -1435,9 +1435,9 @@ mod tests {
         // 然后是 Retry-After：秒数，或者一个 HTTP 日期
         let h = headers(&[("retry-after", "30")]);
         assert_eq!(pause_hint(&h, gemini, T0), Some(Duration::from_secs(30)));
-        let at = chrono::DateTime::from_timestamp_millis((T0 + 90_000) as i64)
-            .unwrap()
-            .to_rfc2822();
+        let at = jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_string(&jiff::Timestamp::from_millisecond((T0 + 90_000) as i64).unwrap())
+            .unwrap();
         let h = headers(&[("retry-after", &at)]);
         assert_eq!(pause_hint(&h, b"{}", T0), Some(Duration::from_secs(90)));
         // 头里都没说，看正文

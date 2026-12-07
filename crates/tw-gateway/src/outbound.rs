@@ -65,7 +65,17 @@ pub fn client_for_provider(
     cfg: &tw_config::Config,
     p: &tw_config::Provider,
 ) -> Result<reqwest::Client, GatewayError> {
-    let mut b = base_client_builder();
+    with_provider_proxy(base_client_builder(), cfg, p)?
+        .build()
+        .map_err(|e| client_error(&e))
+}
+
+/// Apply the same provider egress settings to a deployment-specific client builder.
+pub fn with_provider_proxy(
+    mut b: reqwest::ClientBuilder,
+    cfg: &tw_config::Config,
+    p: &tw_config::Provider,
+) -> Result<reqwest::ClientBuilder, GatewayError> {
     match p.proxy.as_str() {
         tw_config::DIRECT => {
             // 强制直连，忽略一切系统设置 —— 本地 Ollama 走了代理必挂。
@@ -112,7 +122,7 @@ pub fn client_for_provider(
             }
         }
     }
-    b.build().map_err(|e| client_error(&e))
+    Ok(b)
 }
 
 /// 这家上游的请求从哪个出口出去：它配置的代理名（跟随系统的是 `system`），直连是 None。

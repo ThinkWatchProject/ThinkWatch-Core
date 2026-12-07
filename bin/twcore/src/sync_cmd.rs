@@ -59,13 +59,13 @@ fn send<T: serde::de::DeserializeOwned>(
 
 fn when(ms: u64) -> String {
     let secs = (ms / 1000) as i64;
-    chrono::DateTime::from_timestamp(secs, 0)
+    jiff::Timestamp::from_second(secs)
         .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         })
-        .unwrap_or_else(|| ms.to_string())
+        .unwrap_or_else(|_| ms.to_string())
 }
 
 fn print_view(v: &tw_api::SyncView) {

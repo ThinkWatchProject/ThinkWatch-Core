@@ -2,7 +2,7 @@
 name = "tw-plugin"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.97"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
@@ -18,7 +18,7 @@ description = "Runs one script plugin's hooks inside a WebAssembly sandbox (Quic
 # **只有运行时**：没有 Cranelift，没有池分配器。沙箱的机器码在 build.rs 里预编译
 # 好、嵌进二进制。版本钉死，并且和下面构建依赖里的是同一个：预编译产物只肯在
 # 同一版本的 Wasmtime 里加载
-wasmtime = { version = "=49.0.6", default-features = false, features = ["runtime", "std"] }
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -36,10 +36,10 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 [build-dependencies]
 # 构建时的编译器：Cranelift 把快照编成目标平台的机器码；all-arch 让交叉编译
 # （比如在 x64 上编 aarch64 的 Windows）也能编
-wasmtime = { version = "=49.0.6", default-features = false, features = ["runtime", "std", "cranelift", "all-arch", "parallel-compilation"] }
-# 改写快照的数据段。和 Wasmtime 49 自己用的是同一版
-wasmparser = "0.258"
-wasm-encoder = "0.258"
+wasmtime = { version = "=50.0.4", default-features = false, features = ["runtime", "std", "cranelift", "all-arch", "parallel-compilation"] }
+# 改写快照的数据段。和 Wasmtime 50 自己用的是同一版
+wasmparser = "0.261"
+wasm-encoder = "0.261"
 sha2 = { workspace = true }
 # Windows 上问 cargo metadata 要 rquickjs-sys 的位置（见 build.rs）
 serde_json = { workspace = true }

@@ -1494,9 +1494,8 @@ fn range(from_ms: Option<i64>, to_ms: Option<i64>) -> (i64, i64) {
 }
 
 fn local_midnight_ms(now_ms: i64) -> i64 {
-    let offset = chrono::Local::now().offset().local_minus_utc() as i64 * 1000;
-    let local = now_ms + offset;
-    local - local.rem_euclid(86_400_000) - offset
+    use tw_gateway::key_limits::{Clock as _, SystemClock};
+    SystemClock.period(tw_config::LimitPer::Day, now_ms).0
 }
 
 fn now_ms() -> i64 {

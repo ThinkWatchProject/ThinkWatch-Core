@@ -39,7 +39,7 @@ mod clock;
 mod tests;
 
 use books::{Amount, Books, CALENDAR, Period, Reservation, calendar_index, longest_window};
-pub use clock::{Clock, SystemClock, TestClock};
+pub use clock::{Clock, SystemClock, TestClock, utc_period};
 
 /// 一个请求最多等多久：`failover.wait_secs`，0 是不等。
 ///

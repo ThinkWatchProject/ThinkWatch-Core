@@ -18,8 +18,11 @@ fn upstream_limits() -> Vec<tw_config::KeyLimit> {
 
 /// 一小时之后过期，RFC 3339
 fn in_an_hour() -> String {
-    (chrono::Utc::now() + chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 fn oauth(access: &str) -> tw_config::OAuth {

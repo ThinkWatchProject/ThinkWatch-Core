@@ -671,6 +671,42 @@ impl ValidationError {
     }
 }
 
+/// The first extra field that would override a gateway-managed request value.
+pub fn managed_extra_body_field(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&'static str> {
+    const MANAGED_BODY_FIELDS: &[&str] = &[
+        "model",
+        "stream",
+        "stream_options",
+        "type",
+        "messages",
+        "input",
+        "contents",
+        "instructions",
+        "system",
+        "systemInstruction",
+        "system_instruction",
+        "tools",
+        "tool_choice",
+        "toolConfig",
+        "tool_config",
+        "previous_response_id",
+        "max_tokens",
+        "max_completion_tokens",
+        "max_output_tokens",
+        "generationConfig",
+        "generation_config",
+        "thinking",
+        "reasoning",
+        "reasoning_effort",
+    ];
+    MANAGED_BODY_FIELDS
+        .iter()
+        .copied()
+        .find(|&field| fields.contains_key(field))
+}
+
 pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
     crate::web_tools::validate(cfg).map_err(ValidationError::WebTools)?;
     // 版本检查放在最前面：一个来自更新版本的配置，我们对它的任何
@@ -719,39 +755,10 @@ pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
                 name: p.name.clone(),
             });
         }
-        const MANAGED_BODY_FIELDS: &[&str] = &[
-            "model",
-            "stream",
-            "stream_options",
-            "type",
-            "messages",
-            "input",
-            "contents",
-            "instructions",
-            "system",
-            "systemInstruction",
-            "system_instruction",
-            "tools",
-            "tool_choice",
-            "toolConfig",
-            "tool_config",
-            "previous_response_id",
-            "max_tokens",
-            "max_completion_tokens",
-            "max_output_tokens",
-            "generationConfig",
-            "generation_config",
-            "thinking",
-            "reasoning",
-            "reasoning_effort",
-        ];
-        if let Some(field) = MANAGED_BODY_FIELDS
-            .iter()
-            .find(|&&field| p.extra_body.contains_key(field))
-        {
+        if let Some(field) = managed_extra_body_field(&p.extra_body) {
             return Err(ValidationError::ManagedExtraBodyField {
                 name: p.name.clone(),
-                field: (*field).into(),
+                field: field.into(),
             });
         }
         p.check_credential()
@@ -1155,7 +1162,17 @@ fn check_limits(c: &crate::Client, row_days: u64) -> Result<(), ValidationError>
 /// 一样要请求记录留够那一期 —— 重启之后上游这一期用了多少也是从记录里加回来的。
 fn check_upstream_limits(p: &crate::Provider, row_days: u64) -> Result<(), ValidationError> {
     let upstream = p.name.clone();
-    check_limit_entries(&p.limits, row_days).map_err(|f| match f {
+    check_provider_limits(&upstream, &p.limits, row_days)
+}
+
+/// Validate provider usage rules for a host with a different storage backend.
+pub fn check_provider_limits(
+    upstream: &str,
+    limits: &[crate::KeyLimit],
+    row_days: u64,
+) -> Result<(), ValidationError> {
+    let upstream = upstream.to_owned();
+    check_limit_entries(limits, row_days).map_err(|f| match f {
         LimitFault::Empty => ValidationError::UpstreamLimitEmpty { upstream },
         LimitFault::TwoMeasures(measures) => {
             ValidationError::UpstreamLimitTwoMeasures { upstream, measures }

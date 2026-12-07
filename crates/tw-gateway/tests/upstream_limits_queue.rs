@@ -354,9 +354,10 @@ async fn a_used_up_day_is_skipped_and_all_used_up_is_final() {
         upstream(Vec::new(), ok()).await,
         upstream(Vec::new(), ok()).await,
     );
-    let noon = chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:00+08:00")
+    let noon = jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp("2026-10-05T12:00:00+08:00")
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     let clock = Arc::new(tw_gateway::key_limits::TestClock::new(noon, 8 * 3600));
     let day = "[{per: day, requests: 1}]";
     let (gw, state, log) = serve(config(&[(a.addr, day), (b.addr, day)], 10), clock).await;

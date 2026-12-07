@@ -31,7 +31,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true, features = ["client-proxy-system", "tokio"] }
 tokio-tungstenite = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 futures = { workspace = true }
 http-body-util = { workspace = true }
 url = { workspace = true }

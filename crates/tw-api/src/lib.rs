@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// 一句给人读的错误或说明，类型都是它**，不是 `String`。
 pub use tw_types::Msg;
 
+/// Connection defaults shared by the desktop and enterprise provider forms.
+pub const PROVIDER_PRESETS_JSON: &str = include_str!("provider-presets.json");
+
 mod endpoint;
 pub mod ep;
 mod web_tools;

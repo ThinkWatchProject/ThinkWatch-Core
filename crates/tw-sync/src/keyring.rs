@@ -109,6 +109,10 @@ impl KeyringError {
 
 impl Keyring {
     /// 新的一把。`after` 是见过的最大代号：新的这把比它大
+    #[allow(
+        deprecated,
+        reason = "Mixed-version devices must be able to read the next sync key"
+    )]
     pub fn generate(after: u64) -> Self {
         Self {
             identity: age::x25519::Identity::generate(),
@@ -191,6 +195,10 @@ impl Keyring {
     }
 
     /// 加密用的公钥：版本、设备记录都加密给它
+    #[allow(
+        deprecated,
+        reason = "Existing ThinkWatch sync locations use X25519 keys"
+    )]
     pub fn recipient(&self) -> age::x25519::Recipient {
         self.identity.to_public()
     }

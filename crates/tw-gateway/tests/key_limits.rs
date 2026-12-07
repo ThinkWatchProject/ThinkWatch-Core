@@ -59,9 +59,10 @@ async fn gateway(
         ..Default::default()
     };
     let mut state = tw_gateway::AppState::new(cfg).unwrap();
-    let noon = chrono::DateTime::parse_from_rfc3339("2026-10-05T12:00:00+08:00")
+    let noon = jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp("2026-10-05T12:00:00+08:00")
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     state.set_key_limits_clock(Arc::new(tw_gateway::key_limits::TestClock::new(
         noon,
         8 * 3600,

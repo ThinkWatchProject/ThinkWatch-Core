@@ -6,9 +6,6 @@ use super::AppState;
 use crate::glm::{self, Answer, Why};
 use crate::server::now_ms;
 
-/// 问一次额度接口最多等多久
-const ASK_TIMEOUT: Duration = Duration::from_secs(15);
-
 impl AppState {
     /// 额度接口换成别的地址。**给测试用**：平时就是 Z.ai 和 BigModel 自己的
     pub fn set_glm_sites(&self, sites: glm::Sites) {
@@ -93,21 +90,7 @@ impl AppState {
         };
         // 这一家自己的 client：走它该走的代理
         let http = self.client_for(&p.name);
-        let sent = http
-            .get(url)
-            .header(reqwest::header::AUTHORIZATION, key)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .timeout(ASK_TIMEOUT)
-            .send()
-            .await;
-        let Ok(r) = sent else {
-            return Answer::Failed;
-        };
-        let status = r.status().as_u16();
-        match r.bytes().await {
-            Ok(body) => glm::parse(status, &body, now_ms()),
-            Err(_) => Answer::Failed,
-        }
+        glm::read(&http, url, &key).await
     }
 
     /// 一个 GLM 上游回了 429：body 里说额度用完了的话，**那一刻就记成用完**，报一次
@@ -195,8 +178,10 @@ mod tests {
         let w = &q.windows[0];
         assert_eq!(w.window, "5h");
         assert!(w.rejected());
-        let utc = chrono::DateTime::parse_from_rfc3339("2099-10-03T00:23:14Z").unwrap();
-        assert_eq!(w.resets_at_ms, Some(utc.timestamp_millis() as u64));
+        let utc = jiff::fmt::temporal::DateTimeParser::new()
+            .parse_timestamp("2099-10-03T00:23:14Z")
+            .unwrap();
+        assert_eq!(w.resets_at_ms, Some(utc.as_millisecond() as u64));
 
         let mut exhausted = 0;
         s.note_glm_exhausted(8, "glm", FIVE_HOURS);

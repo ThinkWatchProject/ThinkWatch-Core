@@ -454,8 +454,12 @@ impl Cache {
             .clone()
     }
 
+    /// Use a current credential without sending a refresh request.
+    ///
+    /// Hosts that share credentials across processes can use this before
+    /// taking their storage lock and reloading the credential for a refresh.
     /// 手里能直接用的 token。`Err` 是还在退避。
-    fn cached(&self, provider: &str, cfg: &OAuth) -> Result<Option<String>, OauthError> {
+    pub fn cached(&self, provider: &str, cfg: &OAuth) -> Result<Option<String>, OauthError> {
         let mut g = self.inner.lock().expect("lock not poisoned");
         if let Some(live) = g.get(provider).filter(|l| l.usable_for(cfg)) {
             if let Some(f) = &live.failed
@@ -607,10 +611,7 @@ impl Cache {
         let renewed = Renewed {
             provider: provider.to_string(),
             access: got.access.clone(),
-            expires_at: got.expires_in.map(|secs| {
-                (chrono::Utc::now() + chrono::Duration::seconds(secs.min(i64::MAX as u64) as i64))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            }),
+            expires_at: got.expires_in.and_then(expires_at_in),
             refresh: rotated,
             endpoint: tw_secret::redact_url(&cfg.endpoint),
         };
@@ -618,12 +619,18 @@ impl Cache {
     }
 }
 
+pub(crate) fn expires_at_in(seconds: u64) -> Option<String> {
+    let seconds = i64::try_from(seconds).ok()?;
+    let expires = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(seconds))
+        .ok()?;
+    Some(expires.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
 /// 配置里写的过期时间离现在还有多久。已经过了、或者写坏了，是 `None`
 fn remaining(expires_at: &str) -> Option<Duration> {
-    let at = chrono::DateTime::parse_from_rfc3339(expires_at.trim()).ok()?;
-    (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
-        .to_std()
-        .ok()
+    let at = expires_at.trim().parse::<jiff::Timestamp>().ok()?;
+    Duration::try_from(at.duration_since(jiff::Timestamp::now())).ok()
 }
 
 /// 什么时候该去刷。`None` = 服务器没说有效期
@@ -814,8 +821,11 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let http = direct_client();
         let at = |secs: i64| {
-            (chrono::Utc::now() + chrono::Duration::seconds(secs))
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_secs(secs))
+                .unwrap()
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+                .to_string()
         };
 
         // 离过期还有一天：直接用，不联网（端点是个连不上的地址）

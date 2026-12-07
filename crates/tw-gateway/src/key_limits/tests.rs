@@ -4,9 +4,10 @@ use super::*;
 const CST: i32 = 8 * 3600;
 
 fn at(s: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(s)
+    jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp(s)
         .unwrap()
-        .timestamp_millis()
+        .as_millisecond()
 }
 
 fn parse(yaml: &str) -> Vec<KeyLimit> {

@@ -37,9 +37,10 @@ providers:
 const NOON: &str = "2026-10-05T12:00:00+08:00";
 
 fn ms(s: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(s)
+    jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp(s)
         .unwrap()
-        .timestamp_millis()
+        .as_millisecond()
 }
 
 struct Bed {
