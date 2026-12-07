@@ -45,7 +45,6 @@ pub mod quotas;
 const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
 /// 不指定名字时，上游叫这个
 const DEFAULT_NAME: &str = "chatgpt";
-/// 调 ChatGPT 后端接口（用量、重置卡）的超时
 
 pub fn router() -> axum::Router<ControlState> {
     axum::Router::new()
@@ -426,8 +425,6 @@ fn settle(s: &ControlState, id: &str, done: Result<(String, Option<tw_api::Accou
     s.chatgpt.set_status(status.clone());
     announce(s, id, status.status, status.provider, status.error);
 }
-
-/// 出错时给用户看的那一小段响应
 
 async fn status(
     State(s): State<ControlState>,
