@@ -78,6 +78,11 @@ where
     }
 }
 
+/// Compute period boundaries consistently across deployments in UTC.
+pub fn utc_period(per: LimitPer, at_ms: i64) -> (i64, i64) {
+    period_in(&chrono::Utc, per, at_ms)
+}
+
 /// 某一刻所在的那一期，按时区 `tz`。周从周一开始。
 pub(crate) fn period_in<Tz: TimeZone>(tz: &Tz, per: LimitPer, at_ms: i64) -> (i64, i64) {
     if let Some(w) = per.rolling_ms() {

@@ -1162,7 +1162,17 @@ fn check_limits(c: &crate::Client, row_days: u64) -> Result<(), ValidationError>
 /// 一样要请求记录留够那一期 —— 重启之后上游这一期用了多少也是从记录里加回来的。
 fn check_upstream_limits(p: &crate::Provider, row_days: u64) -> Result<(), ValidationError> {
     let upstream = p.name.clone();
-    check_limit_entries(&p.limits, row_days).map_err(|f| match f {
+    check_provider_limits(&upstream, &p.limits, row_days)
+}
+
+/// Validate provider usage rules for a host with a different storage backend.
+pub fn check_provider_limits(
+    upstream: &str,
+    limits: &[crate::KeyLimit],
+    row_days: u64,
+) -> Result<(), ValidationError> {
+    let upstream = upstream.to_owned();
+    check_limit_entries(limits, row_days).map_err(|f| match f {
         LimitFault::Empty => ValidationError::UpstreamLimitEmpty { upstream },
         LimitFault::TwoMeasures(measures) => {
             ValidationError::UpstreamLimitTwoMeasures { upstream, measures }
