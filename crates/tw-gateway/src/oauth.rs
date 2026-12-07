@@ -454,8 +454,12 @@ impl Cache {
             .clone()
     }
 
+    /// Use a current credential without sending a refresh request.
+    ///
+    /// Hosts that share credentials across processes can use this before
+    /// taking their storage lock and reloading the credential for a refresh.
     /// 手里能直接用的 token。`Err` 是还在退避。
-    fn cached(&self, provider: &str, cfg: &OAuth) -> Result<Option<String>, OauthError> {
+    pub fn cached(&self, provider: &str, cfg: &OAuth) -> Result<Option<String>, OauthError> {
         let mut g = self.inner.lock().expect("lock not poisoned");
         if let Some(live) = g.get(provider).filter(|l| l.usable_for(cfg)) {
             if let Some(f) = &live.failed
