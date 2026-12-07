@@ -46,7 +46,6 @@ const LOGIN_TTL: Duration = Duration::from_secs(15 * 60);
 /// 不指定名字时，上游叫这个
 const DEFAULT_NAME: &str = "chatgpt";
 /// 调 ChatGPT 后端接口（用量、重置卡）的超时
-const API_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn router() -> axum::Router<ControlState> {
     axum::Router::new()
@@ -835,68 +834,21 @@ async fn account_call(
         .await
         .map_err(no_credential)?;
     let sent_at = std::time::Instant::now();
-    let mut resp = send(&http, method.clone(), &url, &headers, body).await?;
+    let bad_gateway = |why| fail(StatusCode::BAD_GATEWAY, why);
+    let mut resp = chatgpt::account_api::send(&http, method.clone(), &url, &headers, body)
+        .await
+        .map_err(bad_gateway)?;
     if resp.status() == StatusCode::UNAUTHORIZED
         && let Ok(fresh) = s.gateway.headers_after_401(p, &http, sent_at).await
         && fresh != headers
     {
-        resp = send(&http, method, &url, &fresh, body).await?;
+        resp = chatgpt::account_api::send(&http, method, &url, &fresh, body)
+            .await
+            .map_err(bad_gateway)?;
     }
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let body = tw_secret::mask_body(&text)
-            .chars()
-            .take(400)
-            .collect::<String>();
-        return Err(fail(
-            StatusCode::BAD_GATEWAY,
-            msg!(
-                "control.chatgpt_backend_status", status = status.as_u16(), detail = body =>
-                "The ChatGPT backend answered {status}: {detail}"
-            ),
-        ));
-    }
-    serde_json::from_str(&text)
-        .map_err(|_| {
-            fail(
-                StatusCode::BAD_GATEWAY,
-                msg!("control.chatgpt_backend_not_json" => "The ChatGPT backend's response is not JSON."),
-            )
-        })
-}
-
-/// 发一次。**这几个接口也如实报身份**；它们不是流式对话，不带会话 ID 和流式的 accept
-async fn send(
-    http: &reqwest::Client,
-    method: reqwest::Method,
-    url: &str,
-    headers: &[(String, String)],
-    body: Option<&Value>,
-) -> Result<reqwest::Response, Fail> {
-    let identity: Vec<(String, String)> =
-        chatgpt::identity_headers(&axum::http::HeaderMap::new(), headers)
-            .into_iter()
-            .filter(|(k, _)| k != "accept" && k != "session-id")
-            .collect();
-    let mut req = http.request(method, url).timeout(API_TIMEOUT);
-    req = tw_gateway::forward::apply_headers(req, headers);
-    req = tw_gateway::forward::apply_headers(req, &identity);
-    if let Some(b) = body {
-        req = req.json(b);
-    }
-    req.send().await.map_err(|e| {
-        let why = tw_gateway::forward::map_reqwest_error(e);
-        // 连不上的那句数据面自己带码，这里只补上「连的是 ChatGPT 后端」
-        fail(
-            StatusCode::BAD_GATEWAY,
-            why.detail.in_context(
-                "backend",
-                "chatgpt",
-                "The ChatGPT backend could not be reached",
-            ),
-        )
-    })
+    chatgpt::account_api::decode(resp)
+        .await
+        .map_err(|why| fail(StatusCode::BAD_GATEWAY, why))
 }
 
 async fn usage(
@@ -908,18 +860,7 @@ async fn usage(
 
 async fn read_usage(s: &ControlState, p: &Provider) -> Result<(tw_api::ChatgptUsage, bool), Fail> {
     let v = account_call(s, p, reqwest::Method::GET, "usage", None).await?;
-    let usage = parse_usage(&v, now_ms());
-    let limits = &v["rate_limit"];
-    let reported = [&limits["primary_window"], &limits["secondary_window"]]
-        .into_iter()
-        .filter(|w| !w.is_null() && w["limit_window_seconds"].as_u64() != Some(0))
-        .count();
-    let available = limits["allowed"].as_bool() == Some(true)
-        && limits["limit_reached"].as_bool() != Some(true)
-        && !usage.windows.is_empty()
-        && usage.windows.len() == reported
-        && usage.windows.iter().all(|w| w.used_percent < 100.0);
-    Ok((usage, available))
+    Ok(chatgpt::account_api::usage(&v, now_ms()))
 }
 
 fn record_usage(s: &ControlState, name: &str, usage: &tw_api::ChatgptUsage) {
@@ -942,36 +883,6 @@ fn record_usage(s: &ControlState, name: &str, usage: &tw_api::ChatgptUsage) {
                 .collect(),
         },
     );
-}
-
-/// `wham/usage` 的回答。**只取额度和重置卡**：同一份回答里的邮箱、套餐由上游视图从
-/// 凭据里读（[`account_view`]），用户 ID 和账户 ID 不往外带 —— 界面用不上，而它们一旦
-/// 出去就会进日志
-///
-/// `now_ms`：收到回答的时刻。「还有多少秒重置」要靠它换成时刻
-fn parse_usage(v: &Value, now_ms: u64) -> tw_api::ChatgptUsage {
-    let window = |w: &Value| {
-        let secs = w.get("limit_window_seconds")?.as_u64().filter(|s| *s > 0)?;
-        let used = w.get("used_percent")?.as_f64()?.clamp(0.0, 100.0);
-        Some(tw_api::QuotaWindow {
-            window: tw_gateway::quota::codex_window(secs / 60),
-            used_percent: used,
-            resets_at_ms: w
-                .get("reset_after_seconds")
-                .and_then(|x| x.as_u64())
-                .map(|secs| now_ms.saturating_add(secs.saturating_mul(1000))),
-            status: (used >= 100.0).then(|| "rejected".to_string()),
-            credits: None,
-        })
-    };
-    let limits = &v["rate_limit"];
-    tw_api::ChatgptUsage {
-        windows: [&limits["primary_window"], &limits["secondary_window"]]
-            .into_iter()
-            .filter_map(window)
-            .collect(),
-        reset_credits: v["rate_limit_reset_credits"]["available_count"].as_i64(),
-    }
 }
 
 async fn list_resets(
@@ -1097,7 +1008,8 @@ mod tests {
             },
             "rate_limit_reset_credits": {"available_count": 2}
         });
-        let u = parse_usage(&v, 1_758_000_000_000);
+        let (u, available) = chatgpt::account_api::usage(&v, 1_758_000_000_000);
+        assert!(available);
         assert_eq!(u.windows.len(), 1);
         assert_eq!(u.windows[0].window, "weekly");
         assert_eq!(u.windows[0].used_percent, 21.0);

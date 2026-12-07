@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use tw_dialect::ir::Dialect;
 use tw_types::{Msg, msg};
 
+pub mod account_api;
 pub mod device;
 
 pub use tw_config::chatgpt::{ACCOUNT_HEADER, BASE_URL, CLIENT_ID, TOKEN_ENDPOINT};

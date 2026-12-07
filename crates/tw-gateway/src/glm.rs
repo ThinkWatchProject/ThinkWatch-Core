@@ -77,6 +77,25 @@ pub enum Answer {
     Failed,
 }
 
+/// Fetch the current GLM Coding Plan windows with the provider's own key.
+pub async fn read(http: &reqwest::Client, url: &str, key: &str) -> Answer {
+    let sent = http
+        .get(url)
+        .header(reqwest::header::AUTHORIZATION, key)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await;
+    let Ok(r) = sent else {
+        return Answer::Failed;
+    };
+    let status = r.status().as_u16();
+    match r.bytes().await {
+        Ok(body) => parse(status, &body, crate::server::now_ms()),
+        Err(_) => Answer::Failed,
+    }
+}
+
 /// 读额度接口的回答。`now_ms`：收到回答的时刻，用来筛掉说不通的重置时刻。
 ///
 /// 成败只看 `success` 和 `code`。**`msg` 随语言变**（「当前用户不存在coding plan」），
