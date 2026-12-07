@@ -107,7 +107,7 @@ pub async fn wait(
                 ));
             }
             let approval: Approval = response.json().await.map_err(|_| msg!(
-                "gw.chatgpt.device_approval_unreadable" => "The device approval response could not be read."
+                "control.chatgpt_login.approval_unreadable" => "The device approval response could not be read."
             ))?;
             return exchange_code(
                 http,
