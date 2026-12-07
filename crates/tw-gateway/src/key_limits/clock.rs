@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_day_uses_the_first_real_midnight_through_an_offset_change() {
-        let zone = TimeZone::get("America/Havana").unwrap();
+        let zone = TimeZone::posix("CST5CDT,M3.2.0/0,M11.1.0/1").unwrap();
         let ms = |s: &str| s.parse::<Timestamp>().unwrap().as_millisecond();
         let spring = ms("2026-03-08T12:00:00-04:00");
         assert_eq!(
