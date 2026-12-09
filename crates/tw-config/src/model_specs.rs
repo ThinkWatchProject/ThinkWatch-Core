@@ -132,7 +132,7 @@ impl Provider {
         resolve(book, Some(&self.name), self.model_specs.get(model), model)
     }
 
-    /// 客户端目录和控制面共用：手动 > 上游 > 价目表；价目表没有档位。
+    /// 客户端目录和控制面共用：手动 > 上游 > 价目表。
     pub fn model_spec_with_metadata(
         &self,
         book: &tw_pricing::PriceBook,
@@ -257,7 +257,10 @@ fn resolve(
             spec.and_then(|s| s.image_input),
             price.and_then(|p| p.image_input),
         ),
-        reasoning_effort: pick(spec.and_then(|s| s.reasoning_effort.clone()), None),
+        reasoning_effort: pick(
+            spec.and_then(|s| s.reasoning_effort.clone()),
+            price.and_then(|p| p.reasoning_effort.clone()),
+        ),
     }
 }
 
@@ -489,6 +492,45 @@ mod effort_tests {
         assert_eq!(spec.context_window.unwrap().source, SpecSource::Upstream);
         assert_eq!(spec.image_input(), Some(true));
         assert_eq!(spec.image_input.unwrap().source, SpecSource::Manual);
+    }
+
+    #[test]
+    fn price_table_effort_is_used_as_fallback_below_upstream_and_manual() {
+        use ReasoningLevel::*;
+        let book = tw_pricing::PriceBook::builtin().unwrap();
+        let mut provider = Provider::default();
+
+        // 1. 仅靠价目表兜底（上游无上报、无手写覆盖）
+        let from_table = provider.model_spec_with_metadata(&book, "gpt-5", None);
+        let effort = from_table.reasoning_effort.unwrap();
+        assert_eq!(effort.source, SpecSource::PriceTable);
+        assert_eq!(
+            effort.value,
+            profile(&[Minimal, Low, Medium, High], Some(Medium))
+        );
+
+        // 2. 上游明确上报时优先于价目表
+        let reported = ReportedSpec {
+            reasoning_effort: Some(profile(&[Low, High], Some(High))),
+            ..Default::default()
+        };
+        let from_upstream = provider.model_spec_with_metadata(&book, "gpt-5", Some(&reported));
+        let effort = from_upstream.reasoning_effort.unwrap();
+        assert_eq!(effort.source, SpecSource::Upstream);
+        assert_eq!(effort.value, profile(&[Low, High], Some(High)));
+
+        // 3. 手写覆盖优先于上游和价目表
+        provider.model_specs.insert(
+            "gpt-5".into(),
+            ModelSpec {
+                reasoning_effort: Some(profile(&[High, Max], Some(Max))),
+                ..Default::default()
+            },
+        );
+        let from_manual = provider.model_spec_with_metadata(&book, "gpt-5", Some(&reported));
+        let effort = from_manual.reasoning_effort.unwrap();
+        assert_eq!(effort.source, SpecSource::Manual);
+        assert_eq!(effort.value, profile(&[High, Max], Some(Max)));
     }
 
     #[test]

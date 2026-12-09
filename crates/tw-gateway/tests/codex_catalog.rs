@@ -986,3 +986,24 @@ async fn manually_advertised_levels_reach_the_real_upstream_model() {
         assert_eq!(sent["reasoning_effort"], effort);
     }
 }
+
+#[tokio::test]
+async fn ordinary_relay_inherits_price_table_effort_levels_when_upstream_omits_them() {
+    let up = Upstream::new(json!({"data":[{"id":"gpt-5"}]}));
+    let mut cfg = config(vec![provider("relay", up.serve().await, &["gpt-5"])]);
+    let (state, gw) = serve(cfg.clone()).await;
+    let body = catalog(gw).await;
+    let model = &body["models"][0];
+    assert_eq!(efforts(model), ["minimal", "low", "medium", "high"]);
+    assert_eq!(model["default_reasoning_level"], "medium");
+
+    // 手写空档位可以显式关闭该中转站模型的档位调节
+    cfg.providers[0]
+        .model_specs
+        .insert("gpt-5".into(), manual_effort(&[], None));
+    state.reload(cfg).unwrap();
+    let body = catalog(gw).await;
+    let model = &body["models"][0];
+    assert!(efforts(model).is_empty());
+    assert!(model["default_reasoning_level"].is_null());
+}

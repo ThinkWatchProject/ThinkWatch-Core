@@ -174,6 +174,15 @@ fn cache_point(ttl: CacheTtl) -> Value {
 }
 
 pub fn encode_request(r: &Request, t: &Target, dropped: &mut Dropped) -> Value {
+    encode_request_with_capabilities(r, t, &crate::ir::TargetCapabilities::default(), dropped)
+}
+
+pub fn encode_request_with_capabilities(
+    r: &Request,
+    t: &Target,
+    caps: &crate::ir::TargetCapabilities,
+    dropped: &mut Dropped,
+) -> Value {
     // 对话中途的系统消息写成带标记的用户消息（见 `fold_system_turns`）
     let folded = fold_system_turns(r);
     let r = folded.as_ref();
@@ -238,7 +247,7 @@ pub fn encode_request(r: &Request, t: &Target, dropped: &mut Dropped) -> Value {
     // ── 推理：Claude 的放进 additionalModelRequestFields，写法和 Anthropic 一样 ──
     let mut extra = Map::new();
     let max_tokens = r.max_tokens.unwrap_or(t.default_max_tokens);
-    let thinking = reasoning(r, max_tokens, dropped, &mut extra);
+    let thinking = reasoning(r, max_tokens, caps.adaptive_thinking, dropped, &mut extra);
 
     // ── inferenceConfig：只有这四个 ────────────────────────────
     let mut cfg = Map::new();
@@ -412,6 +421,7 @@ fn content_block(p: &Part, content: &mut Vec<Value>, doc_index: &mut usize, drop
 fn reasoning(
     r: &Request,
     max_tokens: u64,
+    adaptive_hint: Option<bool>,
     dropped: &mut Dropped,
     extra: &mut Map<String, Value>,
 ) -> bool {
@@ -426,7 +436,7 @@ fn reasoning(
         dropped.feature(Feature::Reasoning);
         return false;
     }
-    if think::claude_adaptive(&r.model) {
+    if adaptive_hint.unwrap_or_else(|| think::claude_adaptive(&r.model)) {
         extra.insert("thinking".into(), json!({ "type": "adaptive" }));
         if let Some(e) = think::effort(re) {
             extra.insert(

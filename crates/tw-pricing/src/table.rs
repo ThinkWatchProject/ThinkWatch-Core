@@ -167,6 +167,15 @@ fn price_from(v: &serde_json::Value) -> Option<ModelPrice> {
     // 数据集里那条 `sample_spec` 说明）。
     let input = f("input_cost_per_token")?;
     let output = f("output_cost_per_token").unwrap_or(0.0);
+    let reasoning = v.get("supports_reasoning").and_then(|x| x.as_bool());
+    let image_input = v
+        .get("supports_vision")
+        .and_then(|x| x.as_bool())
+        .or_else(|| {
+            v.get("supported_modalities")
+                .and_then(|x| x.as_array())
+                .map(|arr| arr.iter().any(|m| m.as_str() == Some("image")))
+        });
     Some(ModelPrice {
         input,
         output,
@@ -176,9 +185,95 @@ fn price_from(v: &serde_json::Value) -> Option<ModelPrice> {
         long: long_tier(v, output),
         max_input_tokens: v.get("max_input_tokens").and_then(|x| x.as_u64()),
         max_output_tokens: v.get("max_output_tokens").and_then(|x| x.as_u64()),
-        reasoning: v.get("supports_reasoning").and_then(|x| x.as_bool()),
-        image_input: v.get("supports_vision").and_then(|x| x.as_bool()),
+        reasoning,
+        image_input,
+        reasoning_effort: reasoning_effort_from(v, reasoning),
+        supports_sampling_params: v.get("supports_sampling_params").and_then(|x| x.as_bool()),
+        supports_adaptive_thinking: v
+            .get("supports_adaptive_thinking")
+            .and_then(|x| x.as_bool()),
+        supports_prompt_caching: v.get("supports_prompt_caching").and_then(|x| x.as_bool()),
     })
+}
+
+/// 解析 LiteLLM 价目表里明确声明的思考强度档位。
+///
+/// 1. 有 `reasoning_effort_levels` 数组时直接按数组解析；
+/// 2. 否则必须存在至少一个 `supports_*_reasoning_effort` 布尔开关或 `default_reasoning_effort`，
+///    才按 LiteLLM 的「基础 low/medium/high + 扩展开关」约定推导；
+/// 3. 仅有 `supports_reasoning: true` 而无任何档位字段时返回 `None`，避免把固定思考模型误判为可调。
+fn reasoning_effort_from(
+    v: &serde_json::Value,
+    reasoning: Option<bool>,
+) -> Option<tw_api::ReasoningEffort> {
+    use tw_api::{ReasoningEffort, ReasoningLevel};
+
+    if reasoning == Some(false) {
+        return None;
+    }
+
+    let default_level = v
+        .get("default_reasoning_effort")
+        .and_then(|x| x.as_str())
+        .and_then(ReasoningLevel::from_slug);
+
+    if let Some(levels) = v.get("reasoning_effort_levels").and_then(|x| x.as_array()) {
+        let supported_levels: Vec<_> = levels
+            .iter()
+            .filter_map(|item| item.as_str().and_then(ReasoningLevel::from_slug))
+            .collect();
+        if supported_levels.is_empty() {
+            return None;
+        }
+        return Some(
+            ReasoningEffort {
+                supported_levels,
+                default_level,
+            }
+            .normalized(),
+        );
+    }
+
+    let flag = |key: &str| v.get(key).and_then(|x| x.as_bool());
+    let minimal = flag("supports_minimal_reasoning_effort");
+    let low = flag("supports_low_reasoning_effort");
+    let xhigh = flag("supports_xhigh_reasoning_effort");
+    let max = flag("supports_max_reasoning_effort");
+    let none = flag("supports_none_reasoning_effort");
+
+    let has_declaration = minimal.is_some()
+        || low.is_some()
+        || xhigh.is_some()
+        || max.is_some()
+        || none.is_some()
+        || default_level.is_some();
+    if !has_declaration {
+        return None;
+    }
+
+    let mut supported_levels = Vec::new();
+    if minimal == Some(true) {
+        supported_levels.push(ReasoningLevel::Minimal);
+    }
+    if low != Some(false) {
+        supported_levels.push(ReasoningLevel::Low);
+    }
+    supported_levels.push(ReasoningLevel::Medium);
+    supported_levels.push(ReasoningLevel::High);
+    if xhigh == Some(true) {
+        supported_levels.push(ReasoningLevel::Xhigh);
+    }
+    if max == Some(true) {
+        supported_levels.push(ReasoningLevel::Max);
+    }
+
+    Some(
+        ReasoningEffort {
+            supported_levels,
+            default_level,
+        }
+        .normalized(),
+    )
 }
 
 /// 长上下文那一档。数据集把门槛写在键名里：`input_cost_per_token_above_200k_tokens`、
@@ -312,5 +407,128 @@ mod tests {
         assert!(t.exact("a").unwrap().long.is_none());
         let b = t.exact("b").unwrap().long.clone().unwrap();
         assert_eq!((b.above, b.input, b.output), (128_000, 2e-6, 2e-6));
+    }
+
+    #[test]
+    fn reasoning_effort_is_parsed_from_explicit_levels_and_litellm_flags_only() {
+        use tw_api::{ReasoningEffort, ReasoningLevel::*};
+
+        let t = Table::fetched(
+            br#"{
+                "explicit": {
+                    "input_cost_per_token": 1e-6,
+                    "reasoning_effort_levels": ["none", "high", "max"],
+                    "default_reasoning_effort": "high"
+                },
+                "gpt-6.2-sol": {
+                    "input_cost_per_token": 2e-6,
+                    "supports_reasoning": true,
+                    "supports_low_reasoning_effort": true,
+                    "supports_xhigh_reasoning_effort": true,
+                    "supports_max_reasoning_effort": true,
+                    "supports_minimal_reasoning_effort": false,
+                    "supports_none_reasoning_effort": false
+                },
+                "gpt-5": {
+                    "input_cost_per_token": 1.25e-6,
+                    "supports_reasoning": true,
+                    "supports_minimal_reasoning_effort": true,
+                    "supports_xhigh_reasoning_effort": false
+                },
+                "deepseek-reasoner": {
+                    "input_cost_per_token": 1e-6,
+                    "supports_reasoning": true
+                },
+                "disabled": {
+                    "input_cost_per_token": 1e-6,
+                    "supports_reasoning": false,
+                    "supports_max_reasoning_effort": true
+                }
+            }"#,
+            "d".into(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            t.exact("explicit").unwrap().reasoning_effort,
+            Some(ReasoningEffort {
+                supported_levels: vec![High, Max],
+                default_level: Some(High),
+            })
+        );
+        assert_eq!(
+            t.exact("gpt-6.2-sol").unwrap().reasoning_effort,
+            Some(ReasoningEffort {
+                supported_levels: vec![Low, Medium, High, Xhigh, Max],
+                default_level: Some(Medium),
+            })
+        );
+        assert_eq!(
+            t.exact("gpt-5").unwrap().reasoning_effort,
+            Some(ReasoningEffort {
+                supported_levels: vec![Minimal, Low, Medium, High],
+                default_level: Some(Medium),
+            })
+        );
+        // 仅标 supports_reasoning: true 而无任何档位字段时保持未知，不瞎猜
+        assert_eq!(t.exact("deepseek-reasoner").unwrap().reasoning_effort, None);
+        // 明确不支持推理时忽略档位字段
+        assert_eq!(t.exact("disabled").unwrap().reasoning_effort, None);
+
+        // 内置快照里的 gpt-5 也应能直接读出思考档位
+        let builtin = Table::builtin().unwrap();
+        assert_eq!(
+            builtin
+                .get("gpt-5")
+                .and_then(|p| p.reasoning_effort.clone()),
+            Some(ReasoningEffort {
+                supported_levels: vec![Minimal, Low, Medium, High],
+                default_level: Some(Medium),
+            })
+        );
+    }
+
+    #[test]
+    fn capability_flags_and_modalities_fallback_are_parsed_from_dataset() {
+        let t = Table::fetched(
+            br#"{
+                "modalities-only-vision": {
+                    "input_cost_per_token": 1e-6,
+                    "supported_modalities": ["text", "image"]
+                },
+                "modalities-text-only": {
+                    "input_cost_per_token": 1e-6,
+                    "supported_modalities": ["text"]
+                },
+                "vision-wins": {
+                    "input_cost_per_token": 1e-6,
+                    "supports_vision": false,
+                    "supported_modalities": ["text", "image"]
+                },
+                "claude-next": {
+                    "input_cost_per_token": 1e-6,
+                    "supports_sampling_params": false,
+                    "supports_adaptive_thinking": true,
+                    "supports_prompt_caching": false
+                }
+            }"#,
+            "d".into(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            t.exact("modalities-only-vision").unwrap().image_input,
+            Some(true)
+        );
+        assert_eq!(
+            t.exact("modalities-text-only").unwrap().image_input,
+            Some(false)
+        );
+        assert_eq!(t.exact("vision-wins").unwrap().image_input, Some(false));
+
+        let next = t.exact("claude-next").unwrap();
+        assert_eq!(next.supports_sampling_params, Some(false));
+        assert_eq!(next.supports_adaptive_thinking, Some(true));
+        assert_eq!(next.supports_prompt_caching, Some(false));
     }
 }

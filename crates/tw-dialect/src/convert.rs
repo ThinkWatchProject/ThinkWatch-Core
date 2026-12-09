@@ -98,11 +98,52 @@ impl Decoded {
     /// The original `Target` and `encode` API remain compatible with callers
     /// that do not configure route-specific history capabilities.
     pub fn encode_with_history(&self, target: &Target, history: &HistoryTarget) -> Prepared {
+        self.encode_with_capabilities(target, history, &crate::ir::TargetCapabilities::default())
+    }
+
+    /// 结合目标模型能力提示（如价目表中的 `supports_sampling_params`、`supports_adaptive_thinking`）
+    /// 与推理历史能力进行协议转换编码。
+    pub fn encode_with_capabilities(
+        &self,
+        target: &Target,
+        history: &HistoryTarget,
+        caps: &crate::ir::TargetCapabilities,
+    ) -> Prepared {
         let mut dropped = self.dropped.clone();
-        let request = &self.request;
+        let stripped;
+        let request = if caps.sampling_params == Some(false) {
+            let mut req = self.request.clone();
+            if req.temperature.take().is_some() {
+                dropped.feature(crate::ir::Feature::Temperature);
+            }
+            if req.top_p.take().is_some() {
+                dropped.feature(crate::ir::Feature::TopP);
+            }
+            if req.top_k.take().is_some() {
+                dropped.feature(crate::ir::Feature::TopK);
+            }
+            if req.seed.take().is_some() {
+                dropped.feature(crate::ir::Feature::Seed);
+            }
+            if req.presence_penalty.take().is_some() {
+                dropped.feature(crate::ir::Feature::PresencePenalty);
+            }
+            if req.frequency_penalty.take().is_some() {
+                dropped.feature(crate::ir::Feature::FrequencyPenalty);
+            }
+            stripped = req;
+            &stripped
+        } else {
+            &self.request
+        };
         let (body, path, query) = match target.dialect {
             Dialect::Anthropic => (
-                anthropic::encode_request(request, target, &mut dropped),
+                anthropic::request::encode_request_with_capabilities(
+                    request,
+                    target,
+                    caps,
+                    &mut dropped,
+                ),
                 "/v1/messages".to_string(),
                 None,
             ),
@@ -123,7 +164,12 @@ impl Decoded {
                     "converse"
                 };
                 (
-                    bedrock::encode_request(request, target, &mut dropped),
+                    bedrock::request::encode_request_with_capabilities(
+                        request,
+                        target,
+                        caps,
+                        &mut dropped,
+                    ),
                     format!("/model/{}/{action}", request.model),
                     None,
                 )
@@ -1697,5 +1743,37 @@ mod tests {
         let (e, v) = one(Dialect::Bedrock, 500);
         assert_eq!(e.as_deref(), Some("modelStreamErrorException"));
         assert_eq!(v["message"], "boom");
+    }
+
+    #[test]
+    fn target_capabilities_strip_sampling_params_and_override_adaptive_thinking() {
+        let req = json!({
+            "model": "claude-next-gen",
+            "messages": [{"role": "user", "content": "hi"}],
+            "temperature": 0.3,
+            "top_p": 0.9,
+            "seed": 42,
+            "reasoning_effort": "high"
+        });
+        let decoded = decode(Dialect::Chat, &req, "/v1/chat/completions", None).unwrap();
+        let target = Target {
+            dialect: Dialect::Anthropic,
+            official: false,
+            default_max_tokens: 16384,
+        };
+        let caps = crate::ir::TargetCapabilities {
+            sampling_params: Some(false),
+            adaptive_thinking: Some(true),
+        };
+        let prepared = decoded.encode_with_capabilities(&target, &HistoryTarget::default(), &caps);
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        assert!(body.get("temperature").is_none());
+        assert!(body.get("top_p").is_none());
+        assert!(body.get("seed").is_none());
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(body["output_config"]["effort"], "high");
+        assert!(prepared.dropped.contains(&"temperature".to_string()));
+        assert!(prepared.dropped.contains(&"top_p".to_string()));
+        assert!(prepared.dropped.contains(&"seed".to_string()));
     }
 }

@@ -357,8 +357,10 @@ pub fn encode_request_with_history(
                 match &tool.kind {
                     ToolKind::Function { schema, strict } => {
                         f["parameters"] = schema.clone();
-                        if let Some(s) = strict {
-                            f["strict"] = json!(s);
+                        // Chat Completions 默认即为非严格模式，仅显式要求 strict=true 时才输出该字段，
+                        // 避免部分第三方兼容中转站因检测到 strict 键而误开启全字段严格校验
+                        if *strict == Some(true) {
+                            f["strict"] = json!(true);
                         }
                     }
                     // 兼容实现大多不认 custom 工具，一律按「一个字符串参数的函数」声明
@@ -789,5 +791,38 @@ mod tests {
         };
         let (v, _) = encode(&r, Dialect::Anthropic, true);
         assert_eq!(v["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn non_strict_function_tool_omits_strict_flag() {
+        let r = Request {
+            model: "gpt-6.2-sol".into(),
+            tools: vec![
+                Tool {
+                    name: "spawn_agent".into(),
+                    description: None,
+                    kind: ToolKind::Function {
+                        schema: json!({
+                            "type": "object",
+                            "properties": { "message": { "type": "string" } },
+                            "additionalProperties": false
+                        }),
+                        strict: Some(false),
+                    },
+                },
+                Tool {
+                    name: "strict_tool".into(),
+                    description: None,
+                    kind: ToolKind::Function {
+                        schema: json!({ "type": "object", "properties": {} }),
+                        strict: Some(true),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        let (v, _) = encode(&r, Dialect::Responses, false);
+        assert!(v["tools"][0]["function"].get("strict").is_none());
+        assert_eq!(v["tools"][1]["function"]["strict"], true);
     }
 }

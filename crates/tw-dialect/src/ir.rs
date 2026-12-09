@@ -141,6 +141,17 @@ pub struct Target {
     pub default_max_tokens: u64,
 }
 
+/// 目标模型从价目表等来源已知的能力提示。未知保持 `None`，按既有协议规则处理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetCapabilities {
+    /// 目标模型是否接受采样参数（`temperature` / `top_p` / `top_k` / `seed` / penalty）。
+    /// `Some(false)` 时转换阶段剥离并记录到 `dropped`。
+    pub sampling_params: Option<bool>,
+    /// 目标模型是否支持 Anthropic 自适应思考（`thinking.type: adaptive`）。
+    /// `Some(v)` 时优先生效，`None` 时沿用模型名判断 [`crate::think::claude_adaptive`]。
+    pub adaptive_thinking: Option<bool>,
+}
+
 /// 解码客户端请求时顺带记下的、写响应时要用的东西。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClientShape {

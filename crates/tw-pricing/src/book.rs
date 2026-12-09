@@ -242,6 +242,10 @@ impl ModelPrice {
             max_output_tokens: self.max_output_tokens,
             reasoning: self.reasoning,
             image_input: self.image_input,
+            reasoning_effort: self.reasoning_effort.clone(),
+            supports_sampling_params: self.supports_sampling_params,
+            supports_adaptive_thinking: self.supports_adaptive_thinking,
+            supports_prompt_caching: self.supports_prompt_caching,
         }
     }
 

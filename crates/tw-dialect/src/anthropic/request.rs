@@ -379,6 +379,15 @@ fn result_content(c: Option<&Value>, dropped: &mut Dropped) -> Vec<Part> {
 
 /// 中间表示 → 发给 Anthropic 上游的请求。
 pub fn encode_request(r: &Request, t: &Target, dropped: &mut Dropped) -> Value {
+    encode_request_with_capabilities(r, t, &crate::ir::TargetCapabilities::default(), dropped)
+}
+
+pub fn encode_request_with_capabilities(
+    r: &Request,
+    t: &Target,
+    caps: &crate::ir::TargetCapabilities,
+    dropped: &mut Dropped,
+) -> Value {
     // 对话中途的系统消息写成带标记的用户消息（见 `fold_system_turns`）
     let folded = fold_system_turns(r);
     let r = folded.as_ref();
@@ -465,7 +474,7 @@ pub fn encode_request(r: &Request, t: &Target, dropped: &mut Dropped) -> Value {
         out.insert("stop_sequences".into(), json!(r.stop));
     }
 
-    let thinking = reasoning(r, max_tokens, t, dropped, &mut out);
+    let thinking = reasoning(r, max_tokens, t, caps.adaptive_thinking, dropped, &mut out);
     sampling(r, t, thinking, dropped, &mut out);
 
     match &r.format {
@@ -497,6 +506,7 @@ fn reasoning(
     r: &Request,
     max_tokens: u64,
     t: &Target,
+    adaptive_hint: Option<bool>,
     dropped: &mut Dropped,
     out: &mut Map<String, Value>,
 ) -> bool {
@@ -507,7 +517,7 @@ fn reasoning(
         out.insert("thinking".into(), json!({ "type": "disabled" }));
         return false;
     }
-    if think::claude_adaptive(&r.model) {
+    if adaptive_hint.unwrap_or_else(|| think::claude_adaptive(&r.model)) {
         let mut thinking = json!({ "type": "adaptive" });
         if !re.summary {
             thinking["display"] = json!("omitted");

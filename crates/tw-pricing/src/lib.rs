@@ -61,9 +61,25 @@ pub struct ModelPrice {
     /// 自己的默认值；写成「不会」，它就不让用户选推理档了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
-    /// 收不收图（数据集的 `supports_vision`）。没写就是 `None`，理由同上
+    /// 收不收图（优先 `supports_vision`，缺失时看 `supported_modalities` 是否含 `"image"`）。
+    /// 没写就是 `None`，理由同上
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_input: Option<bool>,
+    /// 价目表里明确声明的思考强度档位（来自 `reasoning_effort_levels` 或 `supports_*_reasoning_effort`）。
+    /// 仅标了 `supports_reasoning: true` 而无任何档位声明时保持 `None`，避免把不可调模型误判为可调。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<tw_api::ReasoningEffort>,
+    /// 是否接受采样参数（`temperature` / `top_p` 等，来自 `supports_sampling_params`）。
+    /// 明确为 `false` 时协议转换应剥离采样参数，避免上游返回 400。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_sampling_params: Option<bool>,
+    /// 是否支持 Anthropic 自适应思考（`thinking.type: adaptive`，来自 `supports_adaptive_thinking`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_adaptive_thinking: Option<bool>,
+    /// 是否支持提示词缓存断点（来自 `supports_prompt_caching`）。
+    /// 明确为 `false` 时转换不自动注入缓存断点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_prompt_caching: Option<bool>,
 }
 
 /// 长上下文那一档：一次请求的输入超过 `above` 个 token，**整个请求**改按这一档的
