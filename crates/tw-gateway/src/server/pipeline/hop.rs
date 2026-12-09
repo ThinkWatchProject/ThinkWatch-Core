@@ -2737,17 +2737,28 @@ fn prepare(
             } else {
                 None
             };
-            let p = d.encode_with_history(
+            let book = state.pricing.load();
+            let priced = book.resolve_for(&provider.name, &d.request.model);
+            let target_caps = tw_dialect::ir::TargetCapabilities {
+                sampling_params: priced
+                    .as_ref()
+                    .and_then(|r| r.price.supports_sampling_params),
+                adaptive_thinking: priced
+                    .as_ref()
+                    .and_then(|r| r.price.supports_adaptive_thinking),
+            };
+            let p = d.encode_with_capabilities(
                 &tw_dialect::ir::Target {
                     dialect,
                     official: tw_dialect::official::is_official_host(&provider.base_url),
                     default_max_tokens: crate::translate::default_max_tokens(
-                        &state.pricing.load(),
+                        &book,
                         provider,
                         &d.request.model,
                     ),
                 },
                 &history_target,
+                &target_caps,
             );
             // 请求强制要用的工具发不过去：这一跳不发，换下一家（见 `unsendable_tool`）
             if let Some(err) = unsendable_tool(&d.request, &p.dropped, &provider.name) {
@@ -2776,13 +2787,17 @@ fn prepare(
             }
             if d.request.cache.is_empty() && tw_dialect::cache::may_have_marks(dialect, &encoded) {
                 let model = &d.request.model;
-                if !state.cache_marks.refused(&provider.name, model) {
+                let caching_unsupported = priced
+                    .as_ref()
+                    .is_some_and(|r| r.price.supports_prompt_caching == Some(false));
+                if !caching_unsupported && !state.cache_marks.refused(&provider.name, model) {
                     auto_cache = Some(model.clone());
                 } else if let Some(stripped) = tw_dialect::cache::strip_marks(dialect, &encoded) {
                     tracing::debug!(
                         provider = %provider.name,
                         model = %model,
-                        "left out the cache breakpoints this upstream refused before"
+                        caching_unsupported,
+                        "跳过上游或价目表不支持的自动提示缓存断点"
                     );
                     encoded = stripped;
                 }

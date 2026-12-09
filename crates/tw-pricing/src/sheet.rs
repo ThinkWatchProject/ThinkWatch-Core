@@ -279,9 +279,13 @@ impl PerMillion {
                 }),
             max_input_tokens: base.and_then(|b| b.max_input_tokens),
             max_output_tokens: base.and_then(|b| b.max_output_tokens),
-            // 覆盖价只改单价：模型会不会推理、收不收图不是价格的一部分
+            // 覆盖价只改单价：模型能力不是价格的一部分，全部沿用默认价目表
             reasoning: base.and_then(|b| b.reasoning),
             image_input: base.and_then(|b| b.image_input),
+            reasoning_effort: base.and_then(|b| b.reasoning_effort.clone()),
+            supports_sampling_params: base.and_then(|b| b.supports_sampling_params),
+            supports_adaptive_thinking: base.and_then(|b| b.supports_adaptive_thinking),
+            supports_prompt_caching: base.and_then(|b| b.supports_prompt_caching),
         }
     }
 

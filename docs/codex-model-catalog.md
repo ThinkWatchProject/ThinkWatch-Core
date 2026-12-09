@@ -67,9 +67,12 @@ For ordinary upstream model lists, Core reads `data[].context_window`,
 `data[].effort.default_level`. For example, DeepSeek documents these fields in
 its [models endpoint](https://api-docs.deepseek.com/api/list-models). The effort
 list becomes Codex's `supported_reasoning_levels`; the reported default is kept
-when it is in the list. Optional or malformed fields do not create capabilities.
-No model-name table or inference from `reasoning: true` supplies missing levels.
-A relay can preserve this metadata for automatic discovery; missing or incorrect effort profiles can also be overridden manually.
+when it is in the list. When an upstream omits effort metadata, Core falls back
+to explicit `reasoning_effort_levels` or `supports_*_reasoning_effort`
+declarations in the bundled/updated LiteLLM price table (precedence: manual
+override > upstream metadata > price table), without guessing levels from
+`reasoning: true` alone. Missing or incorrect effort profiles can also be
+overridden manually.
 
 Aliases inherit the actual routing targets' reported capabilities. Effort
 choices are intersected separately from full native definitions, so differences
