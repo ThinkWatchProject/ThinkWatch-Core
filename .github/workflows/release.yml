@@ -34,14 +34,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  pricing-snapshot:
+    name: Refresh LiteLLM pricing snapshot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch latest LiteLLM model_prices_and_context_window.json
+        run: bash scripts/refresh-pricing.sh
+      - name: Verify refreshed snapshot with tw-pricing tests
+        run: cargo test -p tw-pricing
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pricing-snapshot
+          path: |
+            crates/tw-pricing/data/model_prices.json.gz
+            crates/tw-pricing/src/table.rs
+          if-no-files-found: error
+
   twcore:
     name: twcore (aarch64-apple-darwin)
+    needs: pricing-snapshot
     # 只发 Apple Silicon。**不是「暂时」** —— 覆盖不到的那部分机器，
     # 拿到的是一个能下载但打不开的文件，而那比没有更糟；真要支持 Intel
     # 就得做通用二进制，那是另一个决定。
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pricing-snapshot
+          path: .
       - uses: dtolnay/rust-toolchain@stable
         with:
           # wasm32：插件沙箱里的 QuickJS（crates/tw-plugin/build.rs）
@@ -109,6 +132,7 @@ jobs:
 
   twcore-windows:
     name: twcore (${{ matrix.target }})
+    needs: pricing-snapshot
     # **两个架构各在自己架构的 runner 上原生编**，和 Linux 一样。以前 arm64 在 x64
     # 的 runner 上接着 x64 交叉编，两遍串行，这个 job 一个人就比别的平台多花一倍
     # 时间、拖住整个发版；拆开之后两个并行跑。原生编还能把 arm64 的产物真跑一遍，
@@ -128,6 +152,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pricing-snapshot
+          path: .
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}, wasm32-unknown-unknown
@@ -241,6 +269,7 @@ jobs:
 
   twcore-linux:
     name: twcore (${{ matrix.target }})
+    needs: pricing-snapshot
     # **两个架构都原生编**，各在自己架构的 runner 上 —— 交叉编 aarch64 要
     # 一套 aarch64 的 glibc sysroot 和链接器，而 GitHub 给公开仓库提供了
     # arm64 的 Linux runner（`ubuntu-22.04-arm`），原生编还能顺手把产物
@@ -267,6 +296,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pricing-snapshot
+          path: .
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}, wasm32-unknown-unknown

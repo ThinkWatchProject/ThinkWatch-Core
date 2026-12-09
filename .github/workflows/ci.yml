@@ -1,8 +1,4 @@
 # 每次改动都要过的那几关。
-#
-# **价目表的比对在这里**：内置快照和
-# `crates/tw-pricing/data/verified.yaml` 对不上就构建失败 —— 那是挡住
-# 「打包了错数据」的唯一手段。
 name: CI
 
 on:

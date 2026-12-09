@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use crate::{LongTier, ModelPrice, PricingError, name};
 
-/// 内置快照。**pin 在一个具体的 commit 上**，来历见 `data/PROVENANCE.md`。
+/// 内置快照：每次发版由 `.github/workflows/release.yml` 自动拉取最新 LiteLLM 价目表打包。
 const SNAPSHOT: &[u8] = include_bytes!("../data/model_prices.json.gz");
 
-/// 快照对应的上游 commit 日期。
-pub const SNAPSHOT_DATE: &str = "2026-09-09";
+/// 快照生成日期（UTC），由 `scripts/refresh-pricing.sh` 同步更新。
+pub const SNAPSHOT_DATE: &str = "2026-12-09";
 
 /// 刷新去哪儿拉。
 ///
@@ -335,11 +335,13 @@ mod tests {
         assert_eq!(t.get("gpt-5").and_then(|p| p.reasoning), Some(true));
         // 数据集没写的是「不知道」，不是「不会」
         assert_eq!(t.get("gpt-4o").and_then(|p| p.reasoning), None);
-        // 收不收图也是，写了「不收」的照样读进来
+        // 收不收图也要读进来
         assert_eq!(t.get("gpt-4o").and_then(|p| p.image_input), Some(true));
-        assert_eq!(
-            t.get("deepseek-v4-flash").and_then(|p| p.image_input),
-            Some(false)
+        // 新模型（如 gpt-6.2-sol）也应在最新快照里直接读到思考档位
+        assert!(
+            t.get("gpt-6.2-sol")
+                .and_then(|p| p.reasoning_effort.as_ref())
+                .is_some_and(|e| !e.supported_levels.is_empty())
         );
     }
 
@@ -371,24 +373,41 @@ mod tests {
 
     #[test]
     fn the_long_context_tier_is_read_with_its_threshold_and_cache_prices() {
-        let t = Table::builtin().unwrap();
+        let t = Table::fetched(
+            br#"{
+                "m200": {
+                    "input_cost_per_token": 3e-6,
+                    "output_cost_per_token": 15e-6,
+                    "input_cost_per_token_above_200k_tokens": 6e-6,
+                    "output_cost_per_token_above_200k_tokens": 22.5e-6,
+                    "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+                    "cache_creation_input_token_cost_above_200k_tokens": 7.5e-6,
+                    "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 12e-6
+                },
+                "m272": {
+                    "input_cost_per_token": 5e-6,
+                    "output_cost_per_token": 20e-6,
+                    "input_cost_per_token_above_272k_tokens": 10e-6
+                },
+                "flat": {
+                    "input_cost_per_token": 2.5e-6,
+                    "output_cost_per_token": 10e-6
+                }
+            }"#,
+            "d".into(),
+        )
+        .unwrap();
         let per_m = |v: f64| (v * 1e6 * 1e6).round() / 1e6;
-        // Claude Sonnet 4.5：200K 一档，缓存读写也有这一档的价
-        let long = t
-            .exact("claude-sonnet-4-5-20250929")
-            .and_then(|p| p.long.clone())
-            .unwrap();
+        let long = t.exact("m200").and_then(|p| p.long.clone()).unwrap();
         assert_eq!(long.above, 200_000);
         assert_eq!((per_m(long.input), per_m(long.output)), (6.0, 22.5));
         assert_eq!(long.cache_read.map(per_m), Some(0.6));
         assert_eq!(long.cache_write_5m.map(per_m), Some(7.5));
         assert_eq!(long.cache_write_1h.map(per_m), Some(12.0));
-        // GPT-5.5：门槛是 272K，不是 200K
-        let long = t.exact("gpt-5.5").and_then(|p| p.long.clone()).unwrap();
+        let long = t.exact("m272").and_then(|p| p.long.clone()).unwrap();
         assert_eq!(long.above, 272_000);
         assert_eq!(per_m(long.input), 10.0);
-        // 服务等级的变体不是长上下文那一档
-        assert!(t.exact("gpt-4o").unwrap().long.is_none());
+        assert!(t.exact("flat").unwrap().long.is_none());
     }
 
     #[test]

@@ -467,11 +467,38 @@ sheets:
         assert_eq!(per_m(r.price.cache_read.unwrap()), 0.3);
     }
 
+    fn long_context_book(yaml: &str, bind: &[(&str, &str)]) -> PriceBook {
+        let t = Table::fetched(
+            br#"{
+                "long-model": {
+                    "input_cost_per_token": 3e-6,
+                    "output_cost_per_token": 15e-6,
+                    "cache_read_input_token_cost": 3e-7,
+                    "cache_creation_input_token_cost": 3.75e-6,
+                    "cache_creation_input_token_cost_above_1hr": 6e-6,
+                    "input_cost_per_token_above_200k_tokens": 6e-6,
+                    "output_cost_per_token_above_200k_tokens": 22.5e-6,
+                    "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+                    "cache_creation_input_token_cost_above_200k_tokens": 7.5e-6,
+                    "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 12e-6
+                }
+            }"#,
+            "d".into(),
+        )
+        .unwrap();
+        let cfg: PricingConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        PriceBook::new(
+            Arc::new(t),
+            cfg,
+            bind.iter().map(|(a, b)| (a.to_string(), b.to_string())),
+        )
+    }
+
     #[test]
     fn a_long_request_is_charged_at_the_long_context_rates_including_its_cache() {
-        // 数据集里 Sonnet 4.5 的长上下文档连缓存读写都有单独的价
-        let b = book("{}", &[]);
-        let r = b.resolve(None, "claude-sonnet-4-5").unwrap();
+        // 长上下文档连缓存读写都有单独的价
+        let b = long_context_book("{}", &[]);
+        let r = b.resolve(None, "long-model").unwrap();
         let long = r.price.rates(200_001);
         assert_eq!(per_m(long.input), 6.0);
         assert_eq!(per_m(long.output), 22.5);
@@ -489,7 +516,7 @@ sheets:
     fn the_threshold_counts_cache_reads_and_writes_too() {
         // 一个缓存暖好的长请求：没走缓存的只有几千 token，加上缓存读写过了 200K。
         // **只数没走缓存的那部分，它会被当成短请求按半价记**
-        let b = book("{}", &[]);
+        let b = long_context_book("{}", &[]);
         let u = Usage {
             input: 5_000,
             cache_read: 190_000,
@@ -497,7 +524,7 @@ sheets:
             output: 1_000,
             cache_1h: false,
         };
-        let Cost::Known(m) = b.cost_for("anthropic", "claude-sonnet-4-5", &u, false) else {
+        let Cost::Known(m) = b.cost_for("anthropic", "long-model", &u, false) else {
             panic!()
         };
         // 5000×6 + 190000×0.6 + 10000×7.5 + 1000×22.5，每百万 token 的美元
@@ -556,8 +583,8 @@ sheets:
 
     #[test]
     fn a_sheet_scales_the_long_context_tier_but_not_its_threshold() {
-        let b = book(SHEETS, &[("relay-hk", "中转协议价")]);
-        let r = b.resolve_for("relay-hk", "claude-sonnet-4-5").unwrap();
+        let b = long_context_book(SHEETS, &[("relay-hk", "中转协议价")]);
+        let r = b.resolve_for("relay-hk", "long-model").unwrap();
         let long = r.price.long.unwrap();
         assert_eq!(long.above, 200_000);
         assert_eq!(per_m(long.input), 4.8);
