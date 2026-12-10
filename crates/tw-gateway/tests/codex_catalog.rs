@@ -278,7 +278,7 @@ async fn ordinary_deepseek_models_and_aliases_offer_levels_that_reach_the_origin
             body["models"][0]["base_instructions"]
         );
     }
-    assert_eq!(slugs(&body), [original, "coding"]);
+    assert_eq!(slugs(&body), ["coding", original]);
     let alias = body["models"]
         .as_array()
         .unwrap()
@@ -1006,4 +1006,43 @@ async fn ordinary_relay_inherits_price_table_effort_levels_when_upstream_omits_t
     let model = &body["models"][0];
     assert!(efforts(model).is_empty());
     assert!(model["default_reasoning_level"].is_null());
+}
+
+/// 复现 Issue #414：Codex 模型目录应按配置中的 aliases 与 provider.models 声明顺序排列，
+/// 并赋予严格递增的 priority，避免 Codex 桌面端退回字母序
+#[tokio::test]
+async fn catalog_preserves_config_declaration_order_and_assigns_monotonic_priority() {
+    let up = Upstream::new(json!({
+        "models": [native("zeta-native"), native("alpha-native")]
+    }));
+    let addr = up.serve().await;
+    let mut cfg = config(vec![provider(
+        "relay",
+        addr,
+        &["zeta-native", "alpha-native", "mid-model"],
+    )]);
+    cfg.aliases = serde_yaml_ng::from_str(
+        "GPT-Fast:\n  models: [zeta-native]\n  hide_originals: false\nClaude-Strong:\n  models: [alpha-native]\n  hide_originals: false\nDeepSeek-Pro:\n  models: [mid-model]\n  hide_originals: false\n",
+    )
+    .unwrap();
+    let (_, gw) = serve(cfg).await;
+    let body = catalog(gw).await;
+    assert_eq!(
+        slugs(&body),
+        [
+            "GPT-Fast",
+            "Claude-Strong",
+            "DeepSeek-Pro",
+            "zeta-native",
+            "alpha-native",
+            "mid-model"
+        ]
+    );
+    let priorities: Vec<u64> = body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["priority"].as_u64().unwrap())
+        .collect();
+    assert_eq!(priorities, [0, 1, 2, 3, 4, 5]);
 }

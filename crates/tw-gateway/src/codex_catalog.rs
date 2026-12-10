@@ -5,7 +5,7 @@
 //! A version/credential-scoped upstream catalog preserves native instructions
 //! and tools; ordinary model capabilities are projected onto a generic profile.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -283,19 +283,56 @@ fn candidates<'a>(
         .collect()
 }
 
+/// 按配置声明顺序排列可暴露的模型：
+/// 1. `aliases` 的声明顺序；
+/// 2. 启用中的 `providers` 顺序及其 `models`、`models_only` 声明顺序；
+/// 3. 其余动态发现的模型保持原字典序兜底。
+fn order_names(cfg: &tw_config::Config, available: Vec<String>) -> Vec<String> {
+    let mut remaining: HashSet<String> = available.iter().cloned().collect();
+    let mut ordered = Vec::with_capacity(available.len());
+    let mut take = |name: &str| {
+        if remaining.remove(name) {
+            ordered.push(name.to_string());
+        }
+    };
+    for alias in &cfg.aliases.0 {
+        take(&alias.name);
+    }
+    for provider in &cfg.providers {
+        if provider.disabled {
+            continue;
+        }
+        for model in &provider.models {
+            take(model);
+        }
+        if let Some(only) = &provider.models_only {
+            for model in only {
+                take(model);
+            }
+        }
+    }
+    for name in available {
+        if remaining.remove(&name) {
+            ordered.push(name);
+        }
+    }
+    ordered
+}
+
 fn names(
     cfg: &tw_config::Config,
     catalog: &tw_engine::Catalog,
     allow: Option<&[String]>,
 ) -> Vec<String> {
-    crate::discovery::models(
+    let available = crate::discovery::models(
         cfg,
         catalog,
         Some(&crate::client_api::slugs(
             crate::client_api::ClientApi::OpenaiResponses.servable_by(true),
         )),
         allow,
-    )
+    );
+    order_names(cfg, available)
 }
 
 pub(crate) async fn list(
@@ -360,14 +397,18 @@ pub(crate) async fn list(
     let book = state.pricing.load();
     let models: Vec<_> = names(&rt.config, &catalog, allow.as_deref())
         .iter()
-        .map(|name| {
-            project(
+        .enumerate()
+        .map(|(priority, name)| {
+            let mut model = project(
                 name,
                 &candidates(&rt, &catalog, name),
                 &book,
                 &upstreams,
                 &state.models,
-            )
+            );
+            // 按最终展示顺序赋予递增 priority，确保 Codex 桌面端按配置顺序排列
+            model["priority"] = json!(priority);
+            model
         })
         .collect();
     let body = serde_json::to_vec(&json!({"models":models})).expect("catalog is JSON");
