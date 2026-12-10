@@ -247,6 +247,9 @@ pub enum ValidationError {
     /// `sync` 一节写得不对（[`crate::sync::SyncError`]）
     #[error("{}", self.msg())]
     Sync(crate::sync::SyncError),
+    /// 自定义余额接口（`providers[].balance` 对象形式）写得不对
+    #[error("{}", self.msg())]
+    BadCustomBalance { name: String, detail: String },
 }
 
 impl ValidationError {
@@ -305,6 +308,10 @@ impl ValidationError {
                 "config.base_url_userinfo", upstream = name =>
                 "the endpoint of upstream `{upstream}` has a user name or password before the \
                  host. Put the credential in `key` or `headers` instead"
+            ),
+            BadCustomBalance { name, detail } => msg!(
+                "config.bad_custom_balance", upstream = name, detail = detail =>
+                "the custom balance setting of upstream `{upstream}` is invalid: {detail}"
             ),
             ManagedExtraBodyField { name, field } => msg!(
                 "config.extra_body_managed_field", upstream = name, field = field =>
@@ -672,6 +679,102 @@ impl ValidationError {
 }
 
 /// The first extra field that would override a gateway-managed request value.
+/// 校验声明式自定义余额接口配置（`providers[].balance` 对象形式）
+fn validate_custom_balance(
+    name: &str,
+    custom: &crate::CustomBalance,
+) -> Result<(), ValidationError> {
+    let err = |detail: String| ValidationError::BadCustomBalance {
+        name: name.to_string(),
+        detail,
+    };
+    let url = custom.url.trim();
+    if url.is_empty() {
+        return Err(err("`url` must not be empty".into()));
+    }
+    if url.contains('\\') {
+        return Err(err("`url` must not contain backslashes".into()));
+    }
+    if !url.starts_with('/') {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(err(
+                "`url` must start with `/`, `http://`, or `https://`".into(),
+            ));
+        }
+        let parsed = url::Url::parse(url).map_err(|_| err(format!("invalid `url`: {url}")))?;
+        if parsed.host_str().is_none() {
+            return Err(err(format!("`url` has no host: {url}")));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(err(
+                "`url` must not contain userinfo; use `headers` instead".into(),
+            ));
+        }
+    }
+    if !custom.scale.is_finite() || custom.scale <= 0.0 {
+        return Err(err("`scale` must be a finite positive number".into()));
+    }
+    if custom.unit.trim().is_empty() {
+        return Err(err("`unit` must not be empty".into()));
+    }
+    if !custom.has_mapping() {
+        return Err(err(
+            "at least one of `wallet`, `quota`, `windows`, or `spent` must be configured".into(),
+        ));
+    }
+    let check_scale = |label: &str, scale: Option<f64>| -> Result<(), ValidationError> {
+        if let Some(s) = scale
+            && (!s.is_finite() || s <= 0.0)
+        {
+            return Err(err(format!(
+                "`{label}.scale` must be a finite positive number"
+            )));
+        }
+        Ok(())
+    };
+    if let Some(w) = &custom.wallet {
+        if w.amount.trim().is_empty() {
+            return Err(err("`wallet.amount` must not be empty".into()));
+        }
+        check_scale("wallet", w.scale)?;
+    }
+    if let Some(q) = &custom.quota {
+        if q.limit.trim().is_empty() {
+            return Err(err("`quota.limit` must not be empty".into()));
+        }
+        let has_used = q.used.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_rem = q.remaining.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if !has_used && !has_rem {
+            return Err(err("`quota` requires `used` or `remaining`".into()));
+        }
+        check_scale("quota", q.scale)?;
+    }
+    for (i, win) in custom.windows.iter().enumerate() {
+        if win.window.trim().is_empty() {
+            return Err(err(format!("`windows[{i}].window` must not be empty")));
+        }
+        if win.limit.trim().is_empty() {
+            return Err(err(format!("`windows[{i}].limit` must not be empty")));
+        }
+        let has_used = win.used.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_rem = win
+            .remaining
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_used && !has_rem {
+            return Err(err(format!("`windows[{i}]` requires `used` or `remaining`")));
+        }
+        check_scale(&format!("windows[{i}]"), win.scale)?;
+    }
+    if let Some(s) = &custom.spent {
+        if s.amount.trim().is_empty() {
+            return Err(err("`spent.amount` must not be empty".into()));
+        }
+        check_scale("spent", s.scale)?;
+    }
+    Ok(())
+}
+
 pub fn managed_extra_body_field(
     fields: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<&'static str> {
@@ -766,6 +869,9 @@ pub fn validate(cfg: &Config) -> Result<(), ValidationError> {
                 name: p.name.clone(),
                 source,
             })?;
+        if let Some(custom) = p.balance.custom() {
+            validate_custom_balance(&p.name, custom)?;
+        }
         // 0 的话发给这家的请求一个都发不出去：留在它上面的对话每次都白等一场，别的请求
         // 每次都跳过它。不想用它是停用
         if let Some(n) = p.max_concurrent
@@ -2540,6 +2646,10 @@ mod msg_codes {
                 url: "https://a\\@b".into(),
             },
             BaseUrlUserinfo { name: "a".into() },
+            BadCustomBalance {
+                name: "a".into(),
+                detail: "bad".into(),
+            },
             ManagedExtraBodyField {
                 name: "a".into(),
                 field: "stream".into(),

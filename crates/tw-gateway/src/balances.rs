@@ -91,7 +91,14 @@ const VENDOR_HOSTS: &[&str] = &[
 
 /// `balance:` 和地址定下来的读法。`None`：这家没有余额可读（关掉了、地址读不出主机、
 /// 模型厂商自己的地址）
-pub fn plan(setting: tw_config::BalanceSetting, base_url: &str) -> Option<Plan> {
+pub fn plan(setting: &tw_config::BalanceSetting, base_url: &str) -> Option<Plan> {
+    if let Some(custom) = setting.custom() {
+        // 相对路径需要依赖 base_url 的 origin；绝对 URL 本身合法即可
+        if custom.url.trim().starts_with('/') {
+            origin(base_url)?;
+        }
+        return Some(Plan::Custom(Box::new(custom.clone())));
+    }
     let setting = tw_api::BalanceSetting::from(setting);
     if setting == tw_api::BalanceSetting::Off {
         return None;
@@ -331,7 +338,80 @@ pub async fn read(
             };
             parsed(parse::newapi(&subscription, &usage, unit))
         }
+        BalanceSource::Custom => Err(Failure::Unrecognized),
     }
+}
+
+/// 按声明式自定义配置发起 HTTP 请求并按字段映射解析。
+///
+/// 安全边界：
+/// - 相对路径（拼在 `origin(base_url)` 后）或与 `base_url` 同源的完整 URL：默认复用上游 `auth`
+///   （若 `spec.headers` 已显式指定 `Authorization`，则以 `spec.headers` 为准）；
+/// - 跨源完整 URL：绝不自动附带上游 `auth`，避免上游密钥泄露给第三方域名。
+pub async fn read_custom(
+    http: &reqwest::Client,
+    spec: &tw_config::CustomBalance,
+    base_url: &str,
+    auth: Option<&str>,
+) -> Result<Reading, Failure> {
+    let raw_url = spec.url.trim();
+    let (target_url, same_origin) = if raw_url.starts_with('/') {
+        let orig = origin(base_url).ok_or(Failure::Unrecognized)?;
+        (format!("{orig}{raw_url}"), true)
+    } else {
+        let target_origin = origin(raw_url).ok_or(Failure::Unrecognized)?;
+        let same = origin(base_url).is_some_and(|o| o == target_origin);
+        (raw_url.to_string(), same)
+    };
+
+    let has_explicit_auth = spec
+        .headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("authorization"));
+    let inherited_auth = if same_origin && !has_explicit_auth {
+        auth.filter(|a| !a.is_empty())
+    } else {
+        None
+    };
+
+    let mut req = match spec.method {
+        tw_config::CustomBalanceMethod::Get => http.get(&target_url),
+        tw_config::CustomBalanceMethod::Post => http.post(&target_url),
+    }
+    .timeout(TIMEOUT);
+
+    for (name, value) in crate::egress::balance_headers(inherited_auth) {
+        req = req.header(name, value);
+    }
+    for (name, secret) in &spec.headers {
+        let val = secret.resolve().map_err(|e| {
+            Failure::Transport(msg!(
+                "gw.balance.request_failed", detail = e.to_string() =>
+                "The balance could not be read: {detail}"
+            ))
+        })?;
+        req = req.header(name.as_str(), val);
+    }
+    if spec.method == tw_config::CustomBalanceMethod::Post
+        && let Some(body) = &spec.body
+    {
+        req = req.json(body);
+    }
+
+    let mut r = req.send().await.map_err(transport)?;
+    let status = r.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(Failure::Status(status));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(transport)? {
+        if body.len() + chunk.len() > BODY_MAX {
+            return Err(Failure::Unrecognized);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let value: Value = serde_json::from_slice(&body).map_err(|_| Failure::Unrecognized)?;
+    parse::custom(&value, spec).ok_or(Failure::Unrecognized)
 }
 
 /// New API 的用量接口要一个日期范围。它算的是这把密钥一共用了多少，范围给宽一些：
@@ -344,6 +424,14 @@ fn newapi_usage_path(today: jiff::civil::Date) -> String {
 
 /// 做一步：要先认来源的先认，认出来了接着读。交回这一次的结果（给 [`tracker::Claim::settle`]）
 pub async fn run(http: &reqwest::Client, step: Step, base_url: &str, auth: &str) -> Outcome {
+    if let Step::Custom(spec) = step {
+        let auth = (!auth.is_empty()).then_some(auth);
+        let r = read_custom(http, &spec, base_url, auth).await;
+        return Outcome {
+            detection: None,
+            read: Some((BalanceSource::Custom, r.map_err(|f| f.msg()))),
+        };
+    }
     let Some(origin) = origin(base_url) else {
         return Outcome {
             detection: Some(Detection::Neither),
@@ -352,6 +440,7 @@ pub async fn run(http: &reqwest::Client, step: Step, base_url: &str, auth: &str)
     };
     let (source, known, detection) = match step {
         Step::Read(s) => (s, None, None),
+        Step::Custom(_) => unreachable!(),
         Step::Detect => match detect(http, &origin, auth).await {
             Detected::Found(s, known) => (s, Some(known), Some(Detection::Found(s))),
             Detected::Neither => {
@@ -419,7 +508,7 @@ mod tests {
 
     #[test]
     fn auto_knows_the_official_hosts() {
-        let known = |url: &str| match plan(S::Auto, url) {
+        let known = |url: &str| match plan(&S::Auto, url) {
             Some(Plan::Known(s)) => Some(s),
             _ => None,
         };
@@ -441,30 +530,30 @@ mod tests {
         );
         // 只是名字里含着的不算
         assert_eq!(
-            plan(S::Auto, "https://openrouter.ai.example.com/v1"),
+            plan(&S::Auto, "https://openrouter.ai.example.com/v1"),
             Some(Plan::Detect)
         );
         assert_eq!(
-            plan(S::Auto, "https://relay.example/v1"),
+            plan(&S::Auto, "https://relay.example/v1"),
             Some(Plan::Detect)
         );
         // 模型厂商自己的地址不是中转站，不问
-        assert_eq!(plan(S::Auto, "https://api.anthropic.com"), None);
-        assert_eq!(plan(S::Auto, "https://api.openai.com/v1"), None);
+        assert_eq!(plan(&S::Auto, "https://api.anthropic.com"), None);
+        assert_eq!(plan(&S::Auto, "https://api.openai.com/v1"), None);
     }
 
     #[test]
     fn an_explicit_source_wins_and_off_reads_nothing() {
         assert_eq!(
-            plan(S::Sub2api, "https://api.deepseek.com"),
+            plan(&S::Sub2api, "https://api.deepseek.com"),
             Some(Plan::Known(BalanceSource::Sub2api))
         );
         assert_eq!(
-            plan(S::Thinkwatch, "https://gw.corp.example"),
+            plan(&S::Thinkwatch, "https://gw.corp.example"),
             Some(Plan::Known(BalanceSource::Thinkwatch))
         );
-        assert_eq!(plan(S::Off, "https://openrouter.ai/api/v1"), None);
-        assert_eq!(plan(S::Auto, "不是地址"), None);
+        assert_eq!(plan(&S::Off, "https://openrouter.ai/api/v1"), None);
+        assert_eq!(plan(&S::Auto, "不是地址"), None);
     }
 
     #[test]

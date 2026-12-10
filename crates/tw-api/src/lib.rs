@@ -5483,6 +5483,8 @@ slug_enum! {
         Newapi = "newapi",
         /// ThinkWatch 企业网关的密钥用量接口（`/v1/usage`）
         Thinkwatch = "thinkwatch",
+        /// 声明式自定义余额/额度接口
+        Custom = "custom",
     }
 }
 
@@ -5499,6 +5501,8 @@ slug_enum! {
         Sub2api = "sub2api",
         Newapi = "newapi",
         Thinkwatch = "thinkwatch",
+        /// 自定义余额/额度接口（配置里写成对象形式）
+        Custom = "custom",
     }
 }
 
@@ -5513,6 +5517,7 @@ impl BalanceSetting {
             Self::Sub2api => Some(BalanceSource::Sub2api),
             Self::Newapi => Some(BalanceSource::Newapi),
             Self::Thinkwatch => Some(BalanceSource::Thinkwatch),
+            Self::Custom => Some(BalanceSource::Custom),
         }
     }
 }

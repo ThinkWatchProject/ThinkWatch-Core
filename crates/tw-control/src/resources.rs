@@ -618,7 +618,13 @@ fn to_provider(
         // 写得对不对由配置校验说，和手写的同一套
         limits: input.limits.iter().map(crate::keys::limit).collect(),
         disabled: input.disabled,
-        balance: input.balance.map(Into::into).unwrap_or_default(),
+        balance: match input.balance {
+            Some(tw_api::BalanceSetting::Custom) | None => existing
+                .and_then(|e| e.balance.custom())
+                .map(|c| tw_config::BalanceSetting::Custom(Box::new(c.clone())))
+                .unwrap_or_default(),
+            Some(other) => other.into(),
+        },
         signed_in,
     };
     // **保存和检测之前就说清楚凭据写法哪儿不对**，而不是等整份配置校验时

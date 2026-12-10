@@ -460,9 +460,9 @@ routes:
             let cfg = try_parse(&with(value)).unwrap_or_else(|e| panic!("{value}: {e}"));
             assert_eq!(cfg.providers[0].balance, want, "{value}");
             // 和契约里的那个词一一对应
-            assert_eq!(tw_api::BalanceSetting::from(want).slug(), value);
+            assert_eq!(tw_api::BalanceSetting::from(&want).slug(), value);
             assert_eq!(
-                crate::BalanceSetting::from(tw_api::BalanceSetting::from(want)),
+                crate::BalanceSetting::from(tw_api::BalanceSetting::from(&want)),
                 want
             );
         }
@@ -498,6 +498,32 @@ routes:
             try_parse(&fix.text).unwrap().providers[0].balance,
             crate::BalanceSetting::Auto
         );
+    }
+
+    /// 声明式自定义余额接口：对象形式加载、校验与往返序列化
+    #[test]
+    fn custom_balance_object_loads_validates_and_round_trips() {
+        let text = format!(
+            "{GOOD}providers:\n  - name: openkodo\n    base_url: https://api.openkodo.dev/v1\n    key: sk-ok\n    balance:\n      url: /api/plugin/usage\n      unit: USD\n      scale: 1000000\n      quota:\n        limit: /credits_included_micros\n        remaining: /credits_remaining_micros\n      windows:\n        - window: 5h\n          limit: /credits_per_5h_micros\n          used: /cost_5h_micros\n"
+        );
+        let cfg = try_parse(&text).unwrap();
+        assert_eq!(
+            tw_api::BalanceSetting::from(&cfg.providers[0].balance),
+            tw_api::BalanceSetting::Custom
+        );
+        let custom = cfg.providers[0].balance.custom().expect("应为自定义余额");
+        assert_eq!(custom.url, "/api/plugin/usage");
+        assert_eq!(custom.scale, 1_000_000.0);
+        let dumped = serde_yaml_ng::to_string(&cfg.providers[0]).unwrap();
+        let back: crate::Provider = serde_yaml_ng::from_str(&dumped).unwrap();
+        assert_eq!(back.balance, cfg.providers[0].balance);
+
+        // 没有任何映射字段时校验拒绝
+        let bad = format!(
+            "{GOOD}providers:\n  - name: openkodo\n    base_url: https://api.openkodo.dev/v1\n    key: sk-ok\n    balance:\n      url: /api/plugin/usage\n"
+        );
+        let err = try_parse(&bad).unwrap_err();
+        assert_eq!(err.message.code, "config.bad_custom_balance", "{err:?}");
     }
 
     /// 一家上游的 `signed_in:`：`zai`、`bigmodel` 读得进、原样写回去；不写（这一项出现之前

@@ -27,10 +27,11 @@ pub const AFTER_REQUEST_MS: u64 = 60_000;
 /// 没有请求时隔这么久读一次；没问成的检测也隔这么久再问
 pub const EVERY_MS: u64 = 10 * 60_000;
 
-/// 这一家的余额从哪儿来：配置和地址就定了的，还是要先问一次。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 这一家的余额从哪儿来：配置和地址就定了的，自定义接口，还是要先问一次。
+#[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
     Known(BalanceSource),
+    Custom(Box<tw_config::CustomBalance>),
     Detect,
 }
 
@@ -54,9 +55,11 @@ pub enum Why {
 }
 
 /// 这一次要做什么。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Read(BalanceSource),
+    /// 按声明式自定义接口配置请求并解析
+    Custom(Box<tw_config::CustomBalance>),
     /// 先问是哪一种中转站，认出来了接着读
     Detect,
 }
@@ -105,16 +108,17 @@ struct Slot {
 
 impl Slot {
     /// 这一家读的是哪儿：配置定了的，或者问出来的
-    fn source(&self, plan: Plan) -> Option<BalanceSource> {
+    fn source(&self, plan: &Plan) -> Option<BalanceSource> {
         match (plan, &self.detection) {
-            (Plan::Known(s), _) => Some(s),
+            (Plan::Known(s), _) => Some(*s),
+            (Plan::Custom(_), _) => Some(BalanceSource::Custom),
             (Plan::Detect, Some(Detection::Found(s))) => Some(*s),
             _ => None,
         }
     }
 
     /// 按后台的节奏，现在该读（或者该问）了吗
-    fn due(&self, plan: Plan, now_ms: u64) -> bool {
+    fn due(&self, plan: &Plan, now_ms: u64) -> bool {
         if self.running > 0 {
             return false;
         }
@@ -168,15 +172,18 @@ impl Tracker {
                 ..Default::default()
             };
         }
-        if why == Why::Due && !slot.due(plan, now_ms) {
+        if why == Why::Due && !slot.due(&plan, now_ms) {
             return None;
         }
         slot.running += 1;
         // 这一次读到的已经算上了到此刻为止结束的请求
         let dirty = std::mem::take(&mut slot.dirty);
-        let step = match slot.source(plan) {
-            Some(s) => Step::Read(s),
-            None => Step::Detect,
+        let step = match plan {
+            Plan::Custom(spec) => Step::Custom(spec),
+            other => match slot.source(&other) {
+                Some(s) => Step::Read(s),
+                None => Step::Detect,
+            },
         };
         Some(Claim {
             tracker: self.clone(),
@@ -285,7 +292,7 @@ pub struct Claim {
 impl Claim {
     /// 这一次要做什么
     pub fn step(&self) -> Step {
-        self.step
+        self.step.clone()
     }
 
     /// 读的是哪一家

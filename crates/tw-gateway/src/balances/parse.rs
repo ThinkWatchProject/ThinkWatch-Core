@@ -413,6 +413,162 @@ pub fn thinkwatch(v: &Value) -> Option<Reading> {
     })
 }
 
+// ---------------------------------------------------------------- 声明式自定义余额接口
+
+/// 按路径从 JSON 中取值：
+/// - 以 `/` 开头按 RFC 6901 JSON Pointer 解析（如 `/data/items/0/used`）；
+/// - 否则按 `.` 分段逐层取值（支持对象键与数组数字下标，如 `data.cost_5h_micros`、`items.0.used`）。
+fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with('/') {
+        return v.pointer(path);
+    }
+    let mut cur = v;
+    for seg in path.split('.') {
+        cur = match cur {
+            Value::Object(map) => map.get(seg)?,
+            Value::Array(arr) => arr.get(seg.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+/// 读取并按除数缩放数值
+fn scaled(v: &Value, path: &str, scale: f64) -> Option<f64> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let n = number(lookup(v, path)?)? / scale;
+    n.is_finite().then_some(n)
+}
+
+/// 按声明式自定义映射规则解析任意 JSON 余额/额度响应。
+/// 只要至少成功提取出 `wallet`、`quota`、`windows`、`spent` 之一即返回 `Some(Reading)`，
+/// 否则返回 `None`（交由调用方记为 `Unrecognized`）。
+pub fn custom(v: &Value, spec: &tw_config::CustomBalance) -> Option<Reading> {
+    let default_unit = spec.unit.trim();
+    let default_unit = if default_unit.is_empty() {
+        USD
+    } else {
+        default_unit
+    };
+
+    let wallet = spec.wallet.as_ref().and_then(|w| {
+        let scale = w.scale.unwrap_or(spec.scale);
+        let amount = scaled(v, &w.amount, scale)?;
+        let currency = w
+            .currency_path
+            .as_deref()
+            .and_then(|p| lookup(v, p))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| w.currency.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or(default_unit)
+            .to_string();
+        Some(Money { amount, currency })
+    });
+
+    let quota = spec.quota.as_ref().and_then(|q| {
+        let scale = q.scale.unwrap_or(spec.scale);
+        let limit = scaled(v, &q.limit, scale)?;
+        let used = if let Some(used_path) = q.used.as_deref() {
+            scaled(v, used_path, scale)?
+        } else if let Some(rem_path) = q.remaining.as_deref() {
+            (limit - scaled(v, rem_path, scale)?).max(0.0)
+        } else {
+            return None;
+        };
+        let unit = q
+            .unit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_unit)
+            .to_string();
+        Some(BalanceQuota { limit, used, unit })
+    });
+
+    let mut windows = Vec::new();
+    for win in &spec.windows {
+        let scale = win.scale.unwrap_or(spec.scale);
+        let Some(limit) = scaled(v, &win.limit, scale).filter(|l| *l > 0.0) else {
+            continue;
+        };
+        let used = if let Some(used_path) = win.used.as_deref() {
+            let Some(u) = scaled(v, used_path, scale) else {
+                continue;
+            };
+            u
+        } else if let Some(rem_path) = win.remaining.as_deref() {
+            let Some(rem) = scaled(v, rem_path, scale) else {
+                continue;
+            };
+            (limit - rem).max(0.0)
+        } else {
+            continue;
+        };
+        let unit = win
+            .unit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_unit)
+            .to_string();
+        let resets_at_ms = win
+            .resets_at
+            .as_deref()
+            .and_then(|p| lookup(v, p))
+            .and_then(moment);
+        windows.push(BalanceWindow {
+            window: win.window.trim().to_string(),
+            limit,
+            used,
+            unit,
+            resets_at_ms,
+            scope: None,
+        });
+    }
+
+    let spent = spec.spent.as_ref().and_then(|s| {
+        let scale = s.scale.unwrap_or(spec.scale);
+        let amount = scaled(v, &s.amount, scale)?;
+        let currency = s
+            .currency
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(default_unit)
+            .to_string();
+        Some(Spent {
+            amount,
+            currency,
+            period: s.period.into(),
+            scope: None,
+        })
+    });
+
+    if wallet.is_none() && quota.is_none() && windows.is_empty() && spent.is_none() {
+        return None;
+    }
+
+    Some(Reading {
+        wallet,
+        quota,
+        windows,
+        expires_at_ms: spec
+            .expires_at
+            .as_deref()
+            .and_then(|p| lookup(v, p))
+            .and_then(moment),
+        spent,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,5 +1115,63 @@ mod tests {
         .unwrap();
         assert_eq!(r, Reading::default());
         assert_eq!(thinkwatch(&json(r#"{"limits":"none"}"#)), None);
+    }
+
+    /// 复现 Issue #413（OpenKodo micros 风格）：声明式自定义字段映射支持 scale、remaining 反推与多窗口
+    #[test]
+    fn custom_balance_maps_openkodo_micros_and_windows() {
+        let spec: tw_config::CustomBalance = serde_yaml_ng::from_str(
+            r#"
+url: /api/plugin/usage
+unit: USD
+scale: 1000000
+quota:
+  limit: /credits_included_micros
+  remaining: credits_remaining_micros
+windows:
+  - window: 5h
+    limit: /credits_per_5h_micros
+    used: /cost_5h_micros
+    resets_at: /reset_5h_at
+  - window: 7d
+    limit: credits_per_week_micros
+    used: cost_7d_micros
+expires_at: /plan_expires_at
+"#,
+        )
+        .unwrap();
+        let body = json(
+            r#"{
+                "credits_per_5h_micros": 5000000,
+                "cost_5h_micros": 1250000,
+                "reset_5h_at": 1800000000,
+                "credits_per_week_micros": 30000000,
+                "cost_7d_micros": 8500000,
+                "credits_included_micros": 100000000,
+                "credits_remaining_micros": 80000000,
+                "plan_expires_at": "2027-01-01T00:00:00Z"
+            }"#,
+        );
+        let r = custom(&body, &spec).unwrap();
+        assert_eq!(
+            r.quota,
+            Some(BalanceQuota {
+                limit: 100.0,
+                used: 20.0,
+                unit: "USD".into(),
+            })
+        );
+        assert_eq!(r.windows.len(), 2);
+        assert_eq!(r.windows[0].window, "5h");
+        assert_eq!(r.windows[0].limit, 5.0);
+        assert_eq!(r.windows[0].used, 1.25);
+        assert_eq!(r.windows[0].resets_at_ms, Some(1_800_000_000_000));
+        assert_eq!(r.windows[1].window, "7d");
+        assert_eq!(r.windows[1].limit, 30.0);
+        assert_eq!(r.windows[1].used, 8.5);
+        assert!(r.expires_at_ms.is_some());
+
+        // 响应里一个映射字段都取不到时返回 None（识别为 Unrecognized）
+        assert_eq!(custom(&json(r#"{"unrelated":1}"#), &spec), None);
     }
 }

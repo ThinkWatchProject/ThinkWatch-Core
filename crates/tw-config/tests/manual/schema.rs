@@ -43,7 +43,7 @@ fn billings() -> Vec<&'static str> {
     super::fields::<Billing>()
 }
 fn balance_settings() -> Vec<&'static str> {
-    super::fields::<BalanceSetting>()
+    BalanceSetting::NAMED_VARIANTS.to_vec()
 }
 fn signed_in() -> Vec<&'static str> {
     super::fields::<SignedIn>()

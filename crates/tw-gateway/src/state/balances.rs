@@ -25,14 +25,18 @@ impl AppState {
         if self.glm.sites().quota_url(&p.base_url).is_some() {
             return None;
         }
-        let plan = balances::plan(p.balance, &p.base_url)?;
-        let auth = balances::authorization(p)?;
+        let plan = balances::plan(&p.balance, &p.base_url)?;
+        let auth = match &plan {
+            // 自定义余额接口可能自带 headers 鉴权或使用公开接口，不强求上游本身必须有常规 key
+            Plan::Custom(_) => balances::authorization(p).unwrap_or_default(),
+            _ => balances::authorization(p)?,
+        };
         let ident = blake3::hash(
             format!(
                 "{}\n{}\n{}",
                 p.base_url.trim(),
                 p.credential_identity(),
-                tw_api::BalanceSetting::from(p.balance)
+                p.balance.identity()
             )
             .as_bytes(),
         )
@@ -172,6 +176,7 @@ impl AppState {
         let t = self.balance_target(p)?;
         let step = match t.plan {
             Plan::Known(s) => Step::Read(s),
+            Plan::Custom(spec) => Step::Custom(spec),
             Plan::Detect => Step::Detect,
         };
         let (source, read) = balances::run(http, step, &p.base_url, &t.auth).await.read?;

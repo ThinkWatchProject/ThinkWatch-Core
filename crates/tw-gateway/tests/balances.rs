@@ -588,3 +588,93 @@ async fn a_read_cancelled_mid_way_leaves_the_upstream_to_the_timer() {
     assert_eq!(f.paths().len(), 2, "{:?}", f.paths());
     assert_eq!(balance(&state).unwrap().wallet.unwrap().amount, 12.3456);
 }
+
+/// 声明式自定义余额接口：同源相对路径自动复用上游密钥，按 scale 与字段映射解析多窗口额度
+#[tokio::test]
+async fn custom_balance_endpoint_reads_same_origin_with_provider_key() {
+    let f = Arc::new(Fake::default());
+    f.answer(
+        "/api/plugin/usage",
+        200,
+        r#"{
+            "credits_per_5h_micros": 5000000,
+            "cost_5h_micros": 1250000,
+            "credits_per_week_micros": 30000000,
+            "cost_7d_micros": 8500000,
+            "credits_included_micros": 100000000,
+            "credits_remaining_micros": 80000000
+        }"#,
+    );
+    let spec: tw_config::CustomBalance = serde_yaml_ng::from_str(
+        r#"
+url: /api/plugin/usage
+unit: USD
+scale: 1000000
+quota:
+  limit: /credits_included_micros
+  remaining: /credits_remaining_micros
+windows:
+  - window: 5h
+    limit: /credits_per_5h_micros
+    used: /cost_5h_micros
+  - window: 7d
+    limit: /credits_per_week_micros
+    used: /cost_7d_micros
+"#,
+    )
+    .unwrap();
+    let state = state_for(
+        start(f.clone()).await,
+        BalanceSetting::Custom(Box::new(spec)),
+    );
+    let b = refresh(&state).await;
+    assert_eq!(b.source, BalanceSource::Custom);
+    assert_eq!(b.error, None);
+    let q = b.quota.expect("quota");
+    assert_eq!((q.limit, q.used, q.unit.as_str()), (100.0, 20.0, "USD"));
+    assert_eq!(b.windows.len(), 2);
+    assert_eq!(b.windows[0].window, "5h");
+    assert_eq!((b.windows[0].limit, b.windows[0].used), (5.0, 1.25));
+    assert_eq!(b.windows[1].window, "7d");
+    assert_eq!((b.windows[1].limit, b.windows[1].used), (30.0, 8.5));
+    assert_eq!(f.paths(), ["/api/plugin/usage"]);
+    assert_eq!(f.seen.lock().unwrap()[0].auth, "Bearer sk-relay-fake");
+}
+
+/// 安全边界：自定义余额接口指向跨源完整 URL 时，绝不自动把上游密钥发给第三方域名
+#[tokio::test]
+async fn custom_balance_cross_origin_does_not_leak_provider_key() {
+    let primary = Arc::new(Fake::default());
+    let third_party = Arc::new(Fake::default());
+    third_party.answer("/quota", 200, r#"{"data":{"balance":42.5}}"#);
+    let primary_addr = start(primary.clone()).await;
+    let third_addr = start(third_party.clone()).await;
+
+    let spec: tw_config::CustomBalance = serde_yaml_ng::from_str(&format!(
+        r#"
+url: http://{third_addr}/quota
+unit: CNY
+wallet:
+  amount: data.balance
+"#
+    ))
+    .unwrap();
+    let state = state_for(primary_addr, BalanceSetting::Custom(Box::new(spec)));
+    let b = refresh(&state).await;
+    assert_eq!(b.source, BalanceSource::Custom);
+    assert_eq!(b.error, None);
+    assert_eq!(
+        b.wallet,
+        Some(Money {
+            amount: 42.5,
+            currency: "CNY".into()
+        })
+    );
+    assert!(primary.paths().is_empty(), "不该打到原上游");
+    assert_eq!(third_party.paths(), ["/quota"]);
+    assert_eq!(
+        third_party.seen.lock().unwrap()[0].auth,
+        "",
+        "跨源请求绝不能自动附带原上游的 Authorization"
+    );
+}
