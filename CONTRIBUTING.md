@@ -239,15 +239,16 @@ whatever sat in a `target/` directory that afternoon.
    `release-notes/X.Y.Z.md` if the release page should carry a summary
    (see below), and land both on `main`.
 2. Tag that commit `vX.Y.Z` and push the tag.
-3. `release.yml` builds `twcore` for every target below. It checks that
+3. `release.yml` runs Core CI and the dependency audit for the tagged
+   commit. CI and the release binaries use the same refreshed pricing
+   snapshot. It builds `twcore` for every target below and checks that
    each binary is built for its target and, where the runner can execute
    it, that it starts and reports the version on the tag. The Windows
    arm64 binary is cross-compiled on an x64 runner, so only the machine
    field in its PE header is checked. The Linux binaries are also checked
    to need glibc 2.35 at most (Ubuntu 22.04). Once every target has
-   built, a single job attaches them all to a GitHub Release, each with a
-   `.sha256` (`<sha>  <file>`); if one target fails, nothing is
-   published.
+   built and CI and the audit have passed, a single job attaches the
+   binaries to a GitHub Release, each with a `.sha256` (`<sha>  <file>`).
 
 | Target | Files |
 |---|---|

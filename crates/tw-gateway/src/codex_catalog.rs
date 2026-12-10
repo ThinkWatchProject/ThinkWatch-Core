@@ -228,12 +228,18 @@ fn version(query: Option<&str>) -> Result<String, GatewayError> {
     ))
 }
 
+struct CatalogAccess {
+    runtime: Arc<Runtime>,
+    client: String,
+    allow: Option<Vec<String>>,
+}
+
 fn authorize(
     state: &AppState,
     peer: std::net::SocketAddr,
     headers: &HeaderMap,
     query: Option<&str>,
-) -> Result<(Arc<Runtime>, String, Option<Vec<String>>), GatewayError> {
+) -> Result<CatalogAccess, GatewayError> {
     loop {
         let rt = state.runtime();
         let identity = state.identify(headers, query);
@@ -249,7 +255,11 @@ fn authorize(
         }
         let (client, _) = identity?;
         let allow = crate::models::key_allow(&rt.config, &client).map(<[_]>::to_vec);
-        return Ok((rt, client, allow));
+        return Ok(CatalogAccess {
+            runtime: rt,
+            client,
+            allow,
+        });
     }
 }
 
@@ -340,9 +350,8 @@ fn names(
     client: &str,
     allow: Option<&[String]>,
 ) -> Vec<String> {
-    let protocols = crate::client_api::slugs(
-        crate::client_api::ClientApi::OpenaiResponses.servable_by(true),
-    );
+    let protocols =
+        crate::client_api::slugs(crate::client_api::ClientApi::OpenaiResponses.servable_by(true));
     // 先按当前密钥绑定路由过滤掉不可达的模型，再应用 hide_originals，
     // 避免本路由下不可用的别名误隐藏其他可达的原模型。
     let allowed: Vec<String> = catalog
@@ -364,7 +373,11 @@ pub(crate) async fn list(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
-    let (mut rt, mut client, mut allow) = authorize(&state, peer, &headers, query.as_deref())?;
+    let CatalogAccess {
+        runtime: rt,
+        client,
+        allow,
+    } = authorize(&state, peer, &headers, query.as_deref())?;
     let version = version(query.as_deref())?;
     let catalog = state.catalog.load_full();
     let listed = names(&rt, &catalog, &client, allow.as_deref());
@@ -410,14 +423,15 @@ pub(crate) async fn list(
     // A permission/credential change during a slow metadata fetch must not
     // return the old account's catalog, even as a 304. The next read can fetch
     // fresh native metadata; this read uses the new runtime's generic profile.
-    let (current, current_client, current_allow) =
-        authorize(&state, peer, &headers, query.as_deref())?;
-    if !Arc::ptr_eq(&rt, &current) {
+    let previous_runtime = rt;
+    let CatalogAccess {
+        runtime: rt,
+        client,
+        allow,
+    } = authorize(&state, peer, &headers, query.as_deref())?;
+    if !Arc::ptr_eq(&previous_runtime, &rt) {
         upstreams.clear();
     }
-    rt = current;
-    client = current_client;
-    allow = current_allow;
     let catalog = state.catalog.load();
     let book = state.pricing.load();
     let models: Vec<_> = names(&rt, &catalog, &client, allow.as_deref())

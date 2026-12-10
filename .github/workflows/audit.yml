@@ -3,12 +3,13 @@
 # 插件跑在 Wasmtime 的沙箱里，沙箱的安全就是 Wasmtime 的安全，而它几乎每个
 # 大版本都有公告。别的依赖（rustls、hyper……）同理。
 #
-# **两条触发，各管一件事。**
+# **按触发来源区分检查时机。**
 # - 改了依赖的 PR、推到 main：这次引入或升级的 crate 有没有公告。只在依赖
 #   文件变了的时候跑 —— 否则一条新公告发布出来，所有不相干的 PR 一起红，
 #   而和自己的改动无关的红，看几次就没人看了。
 # - 每天定时：依赖没动，公告库却在长。新公告落在已有的依赖上，在这里红，
 #   失败的通知照常发。
+# - 发版：无条件按最新公告审计这次构建使用的依赖。
 name: Audit
 
 on:
@@ -28,6 +29,7 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   advisories:
@@ -38,3 +40,4 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories
+          arguments: --locked --all-features

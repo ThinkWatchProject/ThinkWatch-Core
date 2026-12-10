@@ -1106,7 +1106,10 @@ async fn catalog_filters_models_and_candidates_by_client_bound_route() {
     assert_eq!(slugs(&body), ["sol-6.2", "gpt-6.2-astra"]);
     for model in body["models"].as_array().unwrap() {
         assert_eq!(model["node_repl_disabled"], false);
-        assert_eq!(model["experimental_supported_tools"], json!(["native_tool"]));
+        assert_eq!(
+            model["experimental_supported_tools"],
+            json!(["native_tool"])
+        );
     }
     assert!(relay_up.requests.lock().unwrap().is_empty());
 

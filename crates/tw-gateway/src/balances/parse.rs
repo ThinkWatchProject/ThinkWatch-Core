@@ -467,7 +467,12 @@ pub fn custom(v: &Value, spec: &tw_config::CustomBalance) -> Option<Reading> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| w.currency.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                w.currency
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or(default_unit)
             .to_string();
         Some(Money { amount, currency })
@@ -478,10 +483,9 @@ pub fn custom(v: &Value, spec: &tw_config::CustomBalance) -> Option<Reading> {
         let limit = scaled(v, &q.limit, scale)?;
         let used = if let Some(used_path) = q.used.as_deref() {
             scaled(v, used_path, scale)?
-        } else if let Some(rem_path) = q.remaining.as_deref() {
-            (limit - scaled(v, rem_path, scale)?).max(0.0)
         } else {
-            return None;
+            let rem_path = q.remaining.as_deref()?;
+            (limit - scaled(v, rem_path, scale)?).max(0.0)
         };
         let unit = q
             .unit

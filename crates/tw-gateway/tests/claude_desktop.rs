@@ -327,7 +327,16 @@ async fn a_million_token_model_is_listed_as_such_with_its_tier() {
 #[tokio::test]
 async fn a_gemini_client_gets_the_token_limits_in_geminis_fields() {
     let (up, _) = recording_upstream().await;
-    let gw = gateway(provider(up, Protocol::Gemini, &["gemini-2.5-pro"])).await;
+    let mut provider = provider(up, Protocol::Gemini, &["gemini-2.5-pro"]);
+    provider.model_specs.insert(
+        "gemini-2.5-pro".into(),
+        tw_config::ModelSpec {
+            context_window: Some(1_048_576),
+            max_output_tokens: Some(65_536),
+            ..Default::default()
+        },
+    );
+    let gw = gateway(provider).await;
     let get = |path: &'static str| {
         reqwest::Client::new()
             .get(format!("http://{}{path}", gw.addr))
@@ -338,7 +347,7 @@ async fn a_gemini_client_gets_the_token_limits_in_geminis_fields() {
     let m = &list["models"][0];
     assert_eq!(m["name"], "models/gemini-2.5-pro");
     assert_eq!(m["inputTokenLimit"], 1_048_576);
-    assert_eq!(m["outputTokenLimit"], 65_535);
+    assert_eq!(m["outputTokenLimit"], 65_536);
     assert!(m.get("context_window").is_none(), "{m}");
 
     let one: Value = get("/v1beta/models/gemini-2.5-pro")

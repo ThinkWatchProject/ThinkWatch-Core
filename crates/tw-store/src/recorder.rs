@@ -990,14 +990,41 @@ impl Recorder {
 mod tests {
     use super::*;
 
+    const COST_FIXTURE_DATE: &str = "2026-01-01";
+
     pub(super) fn rec() -> (tempfile::TempDir, Recorder) {
+        recorder_with_prices(tw_pricing::shared(
+            tw_pricing::PriceBook::builtin().unwrap(),
+        ))
+    }
+
+    fn recorder_with_prices(pricing: tw_pricing::Shared) -> (tempfile::TempDir, Recorder) {
         let d = tempfile::tempdir().unwrap();
         let r = Recorder::new(
             Db::in_memory().unwrap(),
             Blobs::new(d.path().join("blobs")),
-            tw_pricing::shared(tw_pricing::PriceBook::builtin().unwrap()),
+            pricing,
         );
         (d, r)
+    }
+
+    fn cost_test_prices() -> tw_pricing::Shared {
+        let table = tw_pricing::Table::fetched(
+            br#"{
+                "priced-model": {
+                    "input_cost_per_token": 3e-6,
+                    "output_cost_per_token": 15e-6,
+                    "input_cost_per_token_above_200k_tokens": 6e-6
+                }
+            }"#,
+            COST_FIXTURE_DATE.into(),
+        )
+        .unwrap();
+        tw_pricing::shared(tw_pricing::PriceBook::new(
+            std::sync::Arc::new(table),
+            tw_pricing::PricingConfig::default(),
+            [],
+        ))
     }
 
     pub(super) fn started(id: u64, model: &str) -> Event {
@@ -1539,9 +1566,9 @@ mod tests {
     }
 
     #[test]
-    fn a_real_model_gets_a_real_cost() {
-        let (_d, mut r) = rec();
-        r.on_event(&started(1, "claude-sonnet-4-5"));
+    fn a_priced_model_records_the_cost_at_both_context_tiers() {
+        let (_d, mut r) = recorder_with_prices(cost_test_prices());
+        r.on_event(&started(1, "priced-model"));
         r.on_event(&finished(
             1,
             Some(tw_api::UsageView {
@@ -1551,14 +1578,12 @@ mod tests {
             }),
         ));
         let row = r.db().get(1).unwrap().unwrap();
-        // Sonnet 4.5 输入 $3 / 百万 token，10 万 token 就是 $0.30
+        // 输入 $3 / 百万 token，10 万 token 就是 $0.30
         assert_eq!(row.cost_micros, Some(300_000));
         assert!(!row.cost_estimated);
 
-        // **超过 200k 之后换档。**写这条是因为上一条一开始用了 100 万
-        // token，然后拿到了 $6 而不是 $3 —— 那不是 bug，是长上下文分层
-        // 真的在生效，而我当时以为是算错了。
-        r.on_event(&started(2, "claude-sonnet-4-5"));
+        // 超过 200k 后，整条请求按长上下文档计费。
+        r.on_event(&started(2, "priced-model"));
         r.on_event(&finished(
             2,
             Some(tw_api::UsageView {
@@ -1581,20 +1606,15 @@ mod tests {
     /// 一份价目表副本，改了价格要重启才生效。
     #[test]
     fn a_request_is_priced_by_its_upstreams_sheet_and_a_change_applies_without_a_restart() {
-        let d = tempfile::tempdir().unwrap();
-        let pricing = tw_pricing::shared(tw_pricing::PriceBook::builtin().unwrap());
-        let mut r = Recorder::new(
-            Db::in_memory().unwrap(),
-            Blobs::new(d.path().join("blobs")),
-            pricing.clone(),
-        );
+        let pricing = cost_test_prices();
+        let (_d, mut r) = recorder_with_prices(pricing.clone());
         let usage = || {
             Some(tw_api::UsageView {
                 input: 100_000,
                 ..Default::default()
             })
         };
-        r.on_event(&started(1, "claude-sonnet-4-5")); // provider = 官方
+        r.on_event(&started(1, "priced-model")); // provider = 官方
         r.on_event(&finished(1, usage()));
         assert_eq!(r.db().get(1).unwrap().unwrap().cost_micros, Some(300_000));
 
@@ -1611,7 +1631,7 @@ mod tests {
             .load()
             .with_config(half, [("官方".to_string(), "半价".to_string())]);
         pricing.store(std::sync::Arc::new(next));
-        r.on_event(&started(2, "claude-sonnet-4-5"));
+        r.on_event(&started(2, "priced-model"));
         r.on_event(&finished(2, usage()));
         let row = r.db().get(2).unwrap().unwrap();
         assert_eq!(row.cost_micros, Some(150_000));
@@ -1623,7 +1643,7 @@ mod tests {
         assert_eq!(
             source(&r.db().get(1).unwrap().unwrap()),
             tw_api::PriceSourceView::Default {
-                date: tw_pricing::SNAPSHOT_DATE.into()
+                date: COST_FIXTURE_DATE.into()
             }
         );
         assert_eq!(
@@ -1631,7 +1651,7 @@ mod tests {
             tw_api::PriceSourceView::Scaled {
                 sheet: "半价".into(),
                 multiplier: 0.5,
-                date: tw_pricing::SNAPSHOT_DATE.into()
+                date: COST_FIXTURE_DATE.into()
             }
         );
     }
