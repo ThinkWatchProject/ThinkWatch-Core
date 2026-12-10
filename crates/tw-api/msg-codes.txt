@@ -25,6 +25,7 @@ config.aws_profile.unreadable
 config.aws_profile.unsupported
 config.bad_allow_from
 config.bad_base_url
+config.bad_custom_balance
 config.bad_remote_allow_from
 config.base_url_backslash
 config.base_url_userinfo
