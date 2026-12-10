@@ -698,7 +698,7 @@ fn validate_custom_balance(
     if !url.starts_with('/') {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(err(
-                "`url` must start with `/`, `http://`, or `https://`".into(),
+                "`url` must start with `/`, `http://`, or `https://`".into()
             ));
         }
         let parsed = url::Url::parse(url).map_err(|_| err(format!("invalid `url`: {url}")))?;
@@ -762,7 +762,9 @@ fn validate_custom_balance(
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
         if !has_used && !has_rem {
-            return Err(err(format!("`windows[{i}]` requires `used` or `remaining`")));
+            return Err(err(format!(
+                "`windows[{i}]` requires `used` or `remaining`"
+            )));
         }
         check_scale(&format!("windows[{i}]"), win.scale)?;
     }

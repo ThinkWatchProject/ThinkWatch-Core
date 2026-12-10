@@ -4,9 +4,8 @@
 # 「装的是哪一版」必须是钉死、可复核的 —— 从隔壁仓库的 target 目录复制
 # 一份过去，等于把「发出去的是什么」交给那台机器当时的状态。
 #
-# 这条流水线不重跑那四道门：tag 是从 main 上打的，而 main 上的每一个
-# commit 都过过 `ci.yml`。这里只做 CI 做不了的那件事 —— 产出一个别人
-# 能下载、能校验的文件。
+# 推 tag 后复用 Core 的 CI 和依赖审计。CI 和各平台构建使用同一份刷新的
+# 价格快照，发布任务等检查和构建全通过。
 #
 # **所有平台一起发，或者都不发。**各平台的 job 只构建、自检，把文件交给
 # 最后的 `publish`，Release 由它一次写成。各挂各的时候，先编完的那个就把
@@ -28,7 +27,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -39,11 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - name: Fetch latest LiteLLM model_prices_and_context_window.json
         run: bash scripts/refresh-pricing.sh
-      - name: Verify refreshed snapshot with tw-pricing tests
-        run: cargo test -p tw-pricing
       - uses: actions/upload-artifact@v4
         with:
           name: pricing-snapshot
@@ -51,6 +47,15 @@ jobs:
             crates/tw-pricing/data/model_prices.json.gz
             crates/tw-pricing/src/table.rs
           if-no-files-found: error
+
+  ci:
+    needs: pricing-snapshot
+    uses: ./.github/workflows/ci.yml
+    with:
+      use-release-pricing: true
+
+  audit:
+    uses: ./.github/workflows/audit.yml
 
   twcore:
     name: twcore (aarch64-apple-darwin)
@@ -64,7 +69,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pricing-snapshot
-          path: .
+          path: crates/tw-pricing
       - uses: dtolnay/rust-toolchain@stable
         with:
           # wasm32：插件沙箱里的 QuickJS（crates/tw-plugin/build.rs）
@@ -83,7 +88,7 @@ jobs:
       # `-p tw-plugin`：网关还没接上插件之前，它不在 twcore 的依赖里，不点名就
       # 没人编它 —— 而这条流水线要证明的正是每个目标平台都编得出沙箱
       - name: Build
-        run: cargo build --release -p twcore -p tw-plugin --target aarch64-apple-darwin
+        run: cargo build --locked --release -p twcore -p tw-plugin --target aarch64-apple-darwin
 
       # 这个平台的沙箱是哪个 clang 编的、wasm 的哈希：进摘要，也交给 publish
       - name: Which compiler built the plugin sandbox
@@ -155,7 +160,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pricing-snapshot
-          path: .
+          path: crates/tw-pricing
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}, wasm32-unknown-unknown
@@ -171,7 +176,7 @@ jobs:
         run: bash scripts/wasm-toolchain.sh
 
       - name: Build
-        run: cargo build --release -p twcore -p tw-plugin --target ${{ matrix.target }}
+        run: cargo build --locked --release -p twcore -p tw-plugin --target ${{ matrix.target }}
 
       - name: Which compiler built the plugin sandbox
         shell: bash
@@ -299,7 +304,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: pricing-snapshot
-          path: .
+          path: crates/tw-pricing
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}, wasm32-unknown-unknown
@@ -314,7 +319,7 @@ jobs:
         run: bash scripts/wasm-toolchain.sh
 
       - name: Build
-        run: cargo build --release -p twcore -p tw-plugin --target ${{ matrix.target }}
+        run: cargo build --locked --release -p twcore -p tw-plugin --target ${{ matrix.target }}
 
       - name: Which compiler built the plugin sandbox
         run: bash scripts/wasm-toolchain.sh record "target/${{ matrix.target }}/release" "guest-build/${{ matrix.target }}.txt"
@@ -416,8 +421,10 @@ jobs:
   # 现在正文由下面一步自己拼好交给它，不再让它生成。
   publish:
     name: Publish
-    needs: [twcore, twcore-windows, twcore-linux]
+    needs: [ci, audit, twcore, twcore-windows, twcore-linux]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       # 发出去的就是这些，一个不多、一个不少。文件名是和桌面版的流水线、
       # `twcore upgrade`、`scripts/install.sh` 之间的约定，`twcore upgrade` 有
@@ -527,7 +534,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         # 排练到上面为止
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
           name: ThinkWatch Core ${{ env.VERSION }}
           # 空的话（Release 已经在了）这个 action 保留原有的正文
