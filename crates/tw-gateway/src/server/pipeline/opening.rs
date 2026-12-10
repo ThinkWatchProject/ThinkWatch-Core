@@ -748,4 +748,32 @@ mod tests {
             Opening::Slow { usage: None, .. }
         ));
     }
+
+    /// 复现 Issue #412：Responses 流里在空 reasoning output_item.added 之后紧接着报 server_is_overloaded，
+    /// 不应提前判定为已有内容，必须按 Opening::Failed 交回上游切换逻辑
+    #[tokio::test]
+    async fn responses_overload_after_empty_output_item_is_opening_failure() {
+        let body = "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0}\n\n\
+                    event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"sequence_number\":1}\n\n\
+                    event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[]}}\n\n\
+                    event: error\ndata: {\"type\":\"error\",\"sequence_number\":3,\"error\":{\"message\":\"Our servers are currently overloaded. Please try again later.\",\"type\":\"service_unavailable_error\",\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after\":\"350\",\"retry-after-ms\":\"350000\"}}}\n\n";
+        match watch(served(body).await, Dialect::Responses, false, soon(5)).await {
+            Opening::Failed {
+                status,
+                body,
+                kind,
+                transient,
+                ..
+            } => {
+                assert_eq!(status, 503);
+                assert_eq!(kind, "server_is_overloaded");
+                assert!(transient);
+                assert_eq!(
+                    crate::failure::retry_delay_in_body(&body),
+                    Some(Duration::from_millis(350_000))
+                );
+            }
+            _ => panic!("空 output_item.added 之后的 server_is_overloaded 应算 Opening::Failed"),
+        }
+    }
 }

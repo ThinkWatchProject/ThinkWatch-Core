@@ -205,10 +205,19 @@ pub fn retry_after(headers: &HeaderMap, now_ms: u64) -> Option<Duration> {
     (left >= MIN_RETRY_AFTER).then_some(left)
 }
 
-/// Gemini 把「多久之后再来」写在正文里：`"retryDelay": "33s"`。不到一秒的当没说；大得离谱的
-/// 照最长的算（交给调用方封顶），**不能让换算 panic**
+/// 正文里的等待时间：Gemini 的 `error.details[].retryDelay`（如 `"33s"`），以及 Responses/ChatGPT
+/// 流内错误附带的 `error.headers.retry-after-ms` / `error.headers.retry-after`。不到下限的当没说；
+/// 大得离谱的照最长的算（交给调用方封顶），**不能让换算 panic**
 pub fn retry_delay_in_body(body: &[u8]) -> Option<Duration> {
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if let Some(headers) = v
+        .pointer("/error/headers")
+        .or_else(|| v.get("headers"))
+        .and_then(|h| h.as_object())
+        && let Some(d) = retry_after_in_json_headers(headers)
+    {
+        return Some(d);
+    }
     let details = v.pointer("/error/details")?.as_array()?;
     details.iter().find_map(|d| {
         let s = d.get("retryDelay")?.as_str()?;
@@ -216,6 +225,35 @@ pub fn retry_delay_in_body(body: &[u8]) -> Option<Duration> {
         (secs.is_finite() && secs >= MIN_RETRY_AFTER.as_secs_f64())
             .then(|| Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX))
     })
+}
+
+/// 从 JSON 对象形式的 `headers`（如 ChatGPT 流内 `error.headers`）里读取 `retry-after-ms` 或 `retry-after`
+fn retry_after_in_json_headers(
+    headers: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Duration> {
+    let num = |v: &serde_json::Value| -> Option<f64> {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+    };
+    if let Some(ms) = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after-ms"))
+        .and_then(|(_, v)| num(v))
+        && ms.is_finite()
+        && ms >= 1.0
+    {
+        return Some(Duration::from_millis(ms as u64));
+    }
+    if let Some(secs) = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| num(v))
+        && secs.is_finite()
+        && secs >= MIN_RETRY_AFTER.as_secs_f64()
+    {
+        return Some(Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX));
+    }
+    None
 }
 
 /// 正文里的重置时刻。Codex 的 `usage_limit_reached` 带 `resets_at`（Unix 秒）或

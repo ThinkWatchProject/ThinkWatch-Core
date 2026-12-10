@@ -10,8 +10,9 @@
 //! - SSE 的注释行（`: keep-alive`、`: OPENROUTER PROCESSING`）和空的 `data:`；
 //! - 叫心跳的事件，哪种格式都一样：`ping`、`keepalive`、`heartbeat`；
 //! - Anthropic：`message_start`（收到请求就发的开场）、`ping`；
-//! - Responses：`response.created`、`response.in_progress`、`response.queued`，和 Codex 后端
-//!   开头报额度的 `codex.*`；
+//! - Responses：`response.created`、`response.in_progress`、`response.queued`、Codex 后端
+//!   开头报额度的 `codex.*`，以及还没填入文本/摘要的空 `response.output_item.added`
+//!   （`message` / `reasoning`）、`response.content_part.added`、`response.reasoning_summary_part.added`；
 //! - Chat Completions：只有角色、内容为空的块，`choices` 为空又没有用量的块；
 //! - Gemini：候选里一段内容都没有、也没有结束原因的块（只带 `usageMetadata` 的那种）；
 //! - Bedrock：`messageStart`。
@@ -39,15 +40,66 @@ pub(crate) fn advances(dialect: Dialect, ty: &str, v: &serde_json::Value) -> boo
     }
     match dialect {
         Dialect::Anthropic => ty != "message_start",
-        Dialect::Responses => {
-            !matches!(
-                ty,
-                "response.created" | "response.in_progress" | "response.queued"
-            ) && !ty.starts_with("codex.")
-        }
+        Dialect::Responses => responses_advances(ty, v),
         Dialect::Chat => chat_advances(v),
         Dialect::Gemini => gemini_advances(v),
         Dialect::Bedrock => ty != "messageStart",
+    }
+}
+
+/// Responses 的一个事件：开场例行事件、Codex 额度事件，以及还没填内容的空输出项/空内容块不算内容
+fn responses_advances(ty: &str, v: &serde_json::Value) -> bool {
+    if matches!(
+        ty,
+        "response.created" | "response.in_progress" | "response.queued"
+    ) || ty.starts_with("codex.")
+    {
+        return false;
+    }
+    match ty {
+        "response.output_item.added" => {
+            let Some(item) = v.get("item").and_then(|i| i.as_object()) else {
+                return true;
+            };
+            match item.get("type").and_then(|t| t.as_str()) {
+                // 空的 message / reasoning 外壳还不算模型开口；带了实质内容或摘要才算
+                Some("message" | "reasoning") => {
+                    let has_content = item
+                        .get("content")
+                        .and_then(|c| c.as_array())
+                        .is_some_and(|parts| parts.iter().any(responses_part_filled));
+                    let has_summary = item
+                        .get("summary")
+                        .and_then(|s| s.as_array())
+                        .is_some_and(|parts| parts.iter().any(responses_part_filled));
+                    let has_encrypted = item.get("encrypted_content").is_some_and(filled);
+                    has_content || has_summary || has_encrypted
+                }
+                _ => true,
+            }
+        }
+        "response.content_part.added" | "response.reasoning_summary_part.added" => {
+            let Some(part) = v.get("part") else {
+                return true;
+            };
+            responses_part_filled(part)
+        }
+        _ => true,
+    }
+}
+
+/// Responses 的 content/summary part 是否已经带有实质文本或非空内容
+fn responses_part_filled(part: &serde_json::Value) -> bool {
+    let Some(obj) = part.as_object() else {
+        return filled(part);
+    };
+    match obj.get("type").and_then(|t| t.as_str()) {
+        Some("output_text" | "summary_text" | "reasoning_text" | "refusal") => {
+            ["text", "refusal", "transcript"]
+                .iter()
+                .any(|k| obj.get(*k).is_some_and(filled))
+        }
+        _ => true,
     }
 }
 
@@ -128,10 +180,19 @@ pub(crate) fn event_advances(dialect: Dialect, event: Option<&str>, data: &str) 
         if HEARTBEATS.contains(&name) {
             return false;
         }
-        if matches!(
-            dialect,
-            Dialect::Anthropic | Dialect::Responses | Dialect::Bedrock
-        ) {
+        let needs_body = dialect == Dialect::Responses
+            && matches!(
+                name,
+                "response.output_item.added"
+                    | "response.content_part.added"
+                    | "response.reasoning_summary_part.added"
+            );
+        if !needs_body
+            && matches!(
+                dialect,
+                Dialect::Anthropic | Dialect::Responses | Dialect::Bedrock
+            )
+        {
             return advances(dialect, name, &serde_json::Value::Null);
         }
     }
@@ -269,12 +330,19 @@ mod tests {
             "event: response.in_progress\ndata: {\"type\":\"response.in_progress\"}\n\n",
             "event: response.queued\ndata: {\"type\":\"response.queued\"}\n\n",
             "event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\"}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"summary\":[]}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"content\":[]}}\n\n",
+            "event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+            "event: response.reasoning_summary_part.added\ndata: {\"type\":\"response.reasoning_summary_part.added\",\"part\":{\"type\":\"summary_text\",\"text\":\"\"}}\n\n",
             "data: {\"type\":\"keepalive\"}\n\n",
         ] {
             assert!(!sse(d, quiet), "{quiet}");
         }
         for said in [
-            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi\"}]}}\n\n",
+            "event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"part\":{\"type\":\"output_text\",\"text\":\"Hi\"}}\n\n",
             "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking\"}\n\n",
             "event: response.function_call_arguments.delta\ndata: {\"delta\":\"{\"}\n\n",
             "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n",

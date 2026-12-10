@@ -1447,6 +1447,9 @@ pub(super) async fn try_upstreams<'a>(
                 // 整包的回答压着的话，客户端到正文的第一个字节才拿到响应头，中转站的空格保活也被
                 // 吞掉；等不起的没有下一家可换、也不能再试。不压的由回程按无响应超时收尾（见 `relay`）
                 let hold = hold_of(req, reading, provider, &out, &r);
+                // 客户端要整包 JSON、但上游走 SSE（例如 ChatGPT 账号强制流式后聚合）：客户端本来就要等
+                // 聚合完成，压着流开头等首个内容不会让它晚收响应，还能在最后一家流内过载时退避重试
+                let collected = matches!(&reading.decoded, Some(Ok(d)) if !d.request.stream);
                 let held = hold.as_ref().is_some_and(|h| {
                     history_key.as_ref().is_some_and(|k| {
                         history_trial.as_ref().is_some_and(|(trial, _)| trial == k)
@@ -1454,7 +1457,7 @@ pub(super) async fn try_upstreams<'a>(
                         || !last
                         || (matches!(h, Hold::Stream(..))
                             && tokio::time::Instant::now() < until
-                            && (early || state.throttles.wary(&provider.name)))
+                            && (early || collected || state.throttles.wary(&provider.name)))
                 });
                 // 不压开头的最后一家：它答没答上（成败的账）要等回程看到第一段内容才知道
                 let mut unconfirmed = last && hold.is_some() && !held;
