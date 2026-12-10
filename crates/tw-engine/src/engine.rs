@@ -1565,6 +1565,45 @@ impl Engine {
         self.rules_for(client)
     }
 
+    /// 计算客户端请求指定模型时，当前绑定路由下静态可达的上游列表（保序、去重）。
+    ///
+    /// 按阶段一规则自上而下扫描：
+    /// - 跳过阶段二规则（含 `provider_would_be`）及仅做 `set` 改写、不决定去向的规则；
+    /// - 静态条件（`client`、`model` 及已知 `dialect`）不匹配的规则跳过；
+    /// - 命中 `to` 规则时收集其展开后的候选上游；
+    /// - 遇到静态必定命中（无动态条件）的决策规则（`to` 或 `deny`）立即停止扫描。
+    pub fn reachable_providers(
+        &self,
+        client: &str,
+        model: &str,
+        dialect: Option<&str>,
+    ) -> Vec<String> {
+        let aliased = self.alias_models(model);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for r in self.rules_for(client) {
+            if r.when.is_phase_two() || (r.to.is_none() && r.deny.is_none()) {
+                continue;
+            }
+            let Some(certain) = r.when.static_match(client, model, aliased, dialect) else {
+                continue;
+            };
+            if r.deny.is_none()
+                && let Ok((candidates, _, _)) = self.resolve_target(r)
+            {
+                for provider in candidates {
+                    if seen.insert(provider.clone()) {
+                        out.push(provider);
+                    }
+                }
+            }
+            if certain {
+                break;
+            }
+        }
+        out
+    }
+
     /// 这把密钥使用哪条路由：指定了的那条，否则默认路由。
     pub fn route_of(&self, client: &str) -> &str {
         self.bound
@@ -3385,6 +3424,138 @@ mod balance_tests {
             assert_eq!(m.code, "engine.group_balance_not_load_balance");
             assert_eq!((m.arg("group"), m.arg("balance_by")), ("pool", "health"));
         }
+    }
+
+    #[test]
+    fn reachable_providers_respects_bound_route_static_rules_and_select_group() {
+        let providers = vec!["chatgpt".into(), "relay".into(), "backup".into()];
+        let groups = vec![Group {
+            name: "picked".into(),
+            kind: GroupType::Select,
+            providers: vec![Member::named("chatgpt"), Member::named("relay")],
+            selected: Some("chatgpt".into()),
+            balance_by: Default::default(),
+        }];
+        let routes = vec![
+            RouteSet {
+                name: "chatgpt-only".into(),
+                rules: vec![Rule {
+                    name: "direct".into(),
+                    when: When::default(),
+                    to: Some(Target::from("chatgpt")),
+                    set: None,
+                    deny: None,
+                }],
+            },
+            RouteSet {
+                name: "mixed".into(),
+                rules: vec![
+                    // 仅改写参数不决定去向，不能截断后续规则
+                    Rule {
+                        name: "tag".into(),
+                        when: When::default(),
+                        to: None,
+                        set: Some(SetAction {
+                            reasoning: Some(SetReasoning::Off),
+                            ..Default::default()
+                        }),
+                        deny: None,
+                    },
+                    // 方言不匹配时跳过
+                    Rule {
+                        name: "anthropic-only".into(),
+                        when: When {
+                            dialect: Some("anthropic".into()),
+                            ..Default::default()
+                        },
+                        to: Some(Target::from("backup")),
+                        set: None,
+                        deny: None,
+                    },
+                    // 静态必定命中的 deny 阻断后续兜底规则
+                    Rule {
+                        name: "deny-bad".into(),
+                        when: When {
+                            model: Some("bad-*".into()),
+                            ..Default::default()
+                        },
+                        to: None,
+                        set: None,
+                        deny: Some("blocked".into()),
+                    },
+                    // 静态必定命中的 model 规则（含别名继承）不再穿透到兜底
+                    Rule {
+                        name: "sol-direct".into(),
+                        when: When {
+                            model: Some("sol-*".into()),
+                            ..Default::default()
+                        },
+                        to: Some(Target::from("picked")),
+                        set: None,
+                        deny: None,
+                    },
+                    // 带动态条件的规则会保留其候选并继续合并后续兜底
+                    Rule {
+                        name: "thinking-to-backup".into(),
+                        when: When {
+                            thinking: Some(true),
+                            ..Default::default()
+                        },
+                        to: Some(Target::from("backup")),
+                        set: None,
+                        deny: None,
+                    },
+                    Rule {
+                        name: "fallback".into(),
+                        when: When::default(),
+                        to: Some(Target::from("relay")),
+                        set: None,
+                        deny: None,
+                    },
+                ],
+            },
+        ];
+        let mut bound = std::collections::HashMap::new();
+        bound.insert("codex".into(), "chatgpt-only".into());
+        bound.insert("mixed-client".into(), "mixed".into());
+        let engine = Engine::new(providers, groups, routes, None, bound)
+            .with_aliases([("fast".to_string(), vec!["sol-6.2".to_string()])]);
+
+        assert_eq!(
+            engine.reachable_providers("codex", "sol-6.2", Some("openai-responses")),
+            vec!["chatgpt"]
+        );
+        // 未绑自定义路由的客户端走默认路由（__all__）
+        assert_eq!(
+            engine.reachable_providers("other", "sol-6.2", Some("openai-responses")),
+            vec!["chatgpt", "relay", "backup"]
+        );
+        // mixed 路由：sol-6.2 命中 Select 组 picked（仅当前选中的 chatgpt），不混入 relay
+        assert_eq!(
+            engine.reachable_providers("mixed-client", "sol-6.2", Some("openai-responses")),
+            vec!["chatgpt"]
+        );
+        // 别名继承 when.model 规则
+        assert_eq!(
+            engine.reachable_providers("mixed-client", "fast", Some("openai-responses")),
+            vec!["chatgpt"]
+        );
+        // 静态 deny 阻断
+        assert!(
+            engine
+                .reachable_providers("mixed-client", "bad-1", Some("openai-responses"))
+                .is_empty()
+        );
+        // 动态条件规则合并后续兜底
+        assert_eq!(
+            engine.reachable_providers("mixed-client", "other-model", Some("openai-responses")),
+            vec!["backup", "relay"]
+        );
+        // 方言匹配 anthropic-only 时直接命中 backup
+        assert_eq!(
+            engine.reachable_providers("mixed-client", "other-model", Some("anthropic")),
+            vec!["backup"]
+        );
     }
 }
 

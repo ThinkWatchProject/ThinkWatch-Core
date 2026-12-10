@@ -1046,3 +1046,80 @@ async fn catalog_preserves_config_declaration_order_and_assigns_monotonic_priori
         .collect();
     assert_eq!(priorities, [0, 1, 2, 3, 4, 5]);
 }
+
+/// 密钥绑定到指定路由后，Codex 目录只暴露该路由可达上游的模型，
+/// 不会混入其他路由里的同名中转站模型，从而保留上游原生字段（如 node_repl_disabled: false）。
+#[tokio::test]
+async fn catalog_filters_models_and_candidates_by_client_bound_route() {
+    let mut sol_native = native("sol-6.2");
+    sol_native["node_repl_disabled"] = json!(false);
+    let mut astra_native = native("gpt-6.2-astra");
+    astra_native["node_repl_disabled"] = json!(false);
+
+    let chatgpt_up = Upstream::new(json!({"models": [sol_native, astra_native]}));
+    let relay_up = Upstream::new(json!({
+        "data": [{"id": "sol-6.2"}, {"id": "relay-only-model"}]
+    }));
+    let chatgpt_addr = chatgpt_up.serve().await;
+    let relay_addr = relay_up.serve().await;
+
+    let mut chatgpt_provider = provider("chatgpt", chatgpt_addr, &["sol-6.2", "gpt-6.2-astra"]);
+    chatgpt_provider.protocol = Some(Protocol::Chatgpt);
+    chatgpt_provider.base_url = format!("http://{chatgpt_addr}");
+    let relay_provider = provider("relay", relay_addr, &["sol-6.2", "relay-only-model"]);
+
+    let mut cfg = config(vec![chatgpt_provider, relay_provider]);
+    cfg.routes = vec![
+        tw_engine::RouteSet {
+            name: "chatgpt-route".into(),
+            rules: vec![tw_engine::Rule {
+                name: "to-chatgpt".into(),
+                when: Default::default(),
+                to: Some(tw_engine::Target::from("chatgpt")),
+                set: None,
+                deny: None,
+            }],
+        },
+        tw_engine::RouteSet {
+            name: "relay-route".into(),
+            rules: vec![tw_engine::Rule {
+                name: "to-relay".into(),
+                when: Default::default(),
+                to: Some(tw_engine::Target::from("relay")),
+                set: None,
+                deny: None,
+            }],
+        },
+    ];
+    cfg.clients[0].route = Some("chatgpt-route".into());
+    cfg.clients.push(Client {
+        name: "relay-client".into(),
+        key: "relay-test-key".into(),
+        route: Some("relay-route".into()),
+        ..Default::default()
+    });
+
+    let (_, gw) = serve(cfg).await;
+
+    // 绑定 chatgpt-route 的密钥：只看到 chatgpt 上游模型，且 sol-6.2 完整透传原生定义
+    let body = catalog(gw).await;
+    assert_eq!(slugs(&body), ["sol-6.2", "gpt-6.2-astra"]);
+    for model in body["models"].as_array().unwrap() {
+        assert_eq!(model["node_repl_disabled"], false);
+        assert_eq!(model["experimental_supported_tools"], json!(["native_tool"]));
+    }
+    assert!(relay_up.requests.lock().unwrap().is_empty());
+
+    // 绑定 relay-route 的密钥：只看到 relay 上游模型，看不到 gpt-6.2-astra
+    let relay_body: Value = http()
+        .get(format!("http://{gw}/codex/models?client_version=0.166.0"))
+        .bearer_auth("relay-test-key")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(slugs(&relay_body), ["sol-6.2", "relay-only-model"]);
+    assert_eq!(relay_body["models"][0]["node_repl_disabled"], true);
+}

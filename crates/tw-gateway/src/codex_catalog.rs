@@ -233,7 +233,7 @@ fn authorize(
     peer: std::net::SocketAddr,
     headers: &HeaderMap,
     query: Option<&str>,
-) -> Result<(Arc<Runtime>, Option<Vec<String>>), GatewayError> {
+) -> Result<(Arc<Runtime>, String, Option<Vec<String>>), GatewayError> {
     loop {
         let rt = state.runtime();
         let identity = state.identify(headers, query);
@@ -249,15 +249,29 @@ fn authorize(
         }
         let (client, _) = identity?;
         let allow = crate::models::key_allow(&rt.config, &client).map(<[_]>::to_vec);
-        return Ok((rt, allow));
+        return Ok((rt, client, allow));
     }
 }
 
+/// 按当前密钥绑定路由过滤该模型实际可达且未禁用的候选上游。
 fn candidates<'a>(
     rt: &'a Runtime,
     catalog: &'a tw_engine::Catalog,
+    client: &str,
     name: &'a str,
 ) -> Vec<(&'a Provider, &'a str)> {
+    let reachable: HashSet<String> = rt
+        .engine
+        .reachable_providers(
+            client,
+            name,
+            Some(crate::client_api::ClientApi::OpenaiResponses.slug()),
+        )
+        .into_iter()
+        .collect();
+    if reachable.is_empty() {
+        return Vec::new();
+    }
     let available: Vec<_> = if catalog.alias(name).is_some() {
         catalog
             .served(name)
@@ -273,6 +287,7 @@ fn candidates<'a>(
     };
     available
         .into_iter()
+        .filter(|(p, _)| reachable.contains(*p))
         .filter_map(|(p, model)| {
             rt.config
                 .providers
@@ -320,19 +335,27 @@ fn order_names(cfg: &tw_config::Config, available: Vec<String>) -> Vec<String> {
 }
 
 fn names(
-    cfg: &tw_config::Config,
+    rt: &Runtime,
     catalog: &tw_engine::Catalog,
+    client: &str,
     allow: Option<&[String]>,
 ) -> Vec<String> {
-    let available = crate::discovery::models(
-        cfg,
-        catalog,
-        Some(&crate::client_api::slugs(
-            crate::client_api::ClientApi::OpenaiResponses.servable_by(true),
-        )),
-        allow,
+    let protocols = crate::client_api::slugs(
+        crate::client_api::ClientApi::OpenaiResponses.servable_by(true),
     );
-    order_names(cfg, available)
+    // 先按当前密钥绑定路由过滤掉不可达的模型，再应用 hide_originals，
+    // 避免本路由下不可用的别名误隐藏其他可达的原模型。
+    let allowed: Vec<String> = catalog
+        .resolve_allowed(Some(&protocols), allow)
+        .into_iter()
+        .filter(|name| !candidates(rt, catalog, client, name).is_empty())
+        .collect();
+    let hidden = crate::discovery::hidden_originals(&rt.config, &allowed);
+    let available: Vec<String> = allowed
+        .into_iter()
+        .filter(|name| !hidden.contains_key(name))
+        .collect();
+    order_names(&rt.config, available)
 }
 
 pub(crate) async fn list(
@@ -341,13 +364,13 @@ pub(crate) async fn list(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, GatewayError> {
-    let (mut rt, mut allow) = authorize(&state, peer, &headers, query.as_deref())?;
+    let (mut rt, mut client, mut allow) = authorize(&state, peer, &headers, query.as_deref())?;
     let version = version(query.as_deref())?;
     let catalog = state.catalog.load_full();
-    let listed = names(&rt.config, &catalog, allow.as_deref());
+    let listed = names(&rt, &catalog, &client, allow.as_deref());
     let mut providers = BTreeMap::new();
     for name in &listed {
-        for (provider, _) in candidates(&rt, &catalog, name) {
+        for (provider, _) in candidates(&rt, &catalog, &client, name) {
             if matches!(
                 provider.effective_protocol(),
                 Some(
@@ -387,21 +410,23 @@ pub(crate) async fn list(
     // A permission/credential change during a slow metadata fetch must not
     // return the old account's catalog, even as a 304. The next read can fetch
     // fresh native metadata; this read uses the new runtime's generic profile.
-    let (current, current_allow) = authorize(&state, peer, &headers, query.as_deref())?;
+    let (current, current_client, current_allow) =
+        authorize(&state, peer, &headers, query.as_deref())?;
     if !Arc::ptr_eq(&rt, &current) {
         upstreams.clear();
     }
     rt = current;
+    client = current_client;
     allow = current_allow;
     let catalog = state.catalog.load();
     let book = state.pricing.load();
-    let models: Vec<_> = names(&rt.config, &catalog, allow.as_deref())
+    let models: Vec<_> = names(&rt, &catalog, &client, allow.as_deref())
         .iter()
         .enumerate()
         .map(|(priority, name)| {
             let mut model = project(
                 name,
-                &candidates(&rt, &catalog, name),
+                &candidates(&rt, &catalog, &client, name),
                 &book,
                 &upstreams,
                 &state.models,

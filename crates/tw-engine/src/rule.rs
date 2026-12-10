@@ -142,6 +142,61 @@ impl When {
         }
     }
 
+    /// 在仅已知 `client`、`model`（含别名展开 `aliased`）及可选 `dialect` 的静态前提下，
+    /// 判断阶段一条件是否可能命中：
+    /// - `Some(true)`：静态条件全部匹配且不含动态条件（必定命中）；
+    /// - `Some(false)`：静态条件匹配，但存在需要在请求时求值的动态条件（可能命中）；
+    /// - `None`：静态条件明确不匹配（绝不可能命中）。
+    pub fn static_match(
+        &self,
+        client: &str,
+        model: &str,
+        aliased: &[String],
+        dialect: Option<&str>,
+    ) -> Option<bool> {
+        let Self {
+            model: _,
+            client: want_client,
+            dialect: want_dialect,
+            input_tokens,
+            max_tokens,
+            tool_count,
+            cache,
+            tools,
+            image,
+            thinking,
+            stream,
+            intent,
+            time,
+            provider_would_be: _,
+        } = self;
+        if !self.model_matches(model, aliased) {
+            return None;
+        }
+        if let Some(c) = want_client
+            && c != client
+        {
+            return None;
+        }
+        let dialect_dynamic = match (want_dialect.as_deref(), dialect) {
+            (Some(want), Some(actual)) if want != actual => return None,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let has_dynamic = dialect_dynamic
+            || input_tokens.is_some()
+            || max_tokens.is_some()
+            || tool_count.is_some()
+            || cache.is_some()
+            || tools.is_some()
+            || image.is_some()
+            || thinking.is_some()
+            || stream.is_some()
+            || intent.is_some()
+            || time.is_some();
+        Some(!has_dynamic)
+    }
+
     /// 写死的条件语法对吗。**在加载配置时查，不要等到请求进来**
     /// —— 一条永远不命中的规则在运行时是完全静默的。
     pub fn validate(&self) -> Result<(), MatchError> {
