@@ -1389,3 +1389,45 @@ async fn history_rejection_does_not_guess_formats_or_loop_on_a_second_rejection(
         "one logical request may negotiate only once"
     );
 }
+
+#[tokio::test]
+async fn astra_native_turns_keep_media_persistent_reasoning_and_tool_history() {
+    let model = "gpt-6.3-astra";
+    let reply = json!({"id":"resp_astra","status":"completed","model":model,"output":[]});
+    let (up, seen) = upstream(200, "application/json", reply.to_string()).await;
+    let (gw, _) = gateway(
+        provider(up, Protocol::OpenaiResponses),
+        SecurityMode::Observe,
+    )
+    .await;
+    let input = json!([
+        {"role":"user","content":[
+            {"type":"input_audio","audio_url":"data:audio/mpeg;base64,YWJj"},
+            {"type":"input_video_reference","execution":"client","video_id":"local_1"}
+        ]},
+        {"type":"video_read_call_output","call_id":"vid","output":{"frames":[]}},
+        {"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}
+    ]);
+    let sent = json!({"model":model,"input":input,"tools":[{"type":"clock"},{"type":"video_read","execution":"client"}]});
+    let (status, _, body) = post(
+        gw,
+        "/v1/responses",
+        &[("authorization", "Bearer tw-k")],
+        sent.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let delivered: Value = serde_json::from_slice(&seen.lock().unwrap().body).unwrap();
+    assert_eq!(delivered, sent);
+    let (other, rejected) = upstream(200, "application/json", reply.to_string()).await;
+    let (gw, _) = gateway(provider(other, Protocol::Anthropic), SecurityMode::Observe).await;
+    let (status, _, body) = post(
+        gw,
+        "/v1/responses",
+        &[("authorization", "Bearer tw-k")],
+        sent,
+    )
+    .await;
+    assert!(status >= 400, "{body}");
+    assert!(rejected.lock().unwrap().body.is_empty());
+}
