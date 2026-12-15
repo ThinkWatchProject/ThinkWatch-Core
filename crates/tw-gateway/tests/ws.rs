@@ -3025,3 +3025,37 @@ async fn a_reconnected_socket_refuses_a_model_now_routed_to_another_upstream() {
     assert!(a_seen.lock().unwrap().is_empty());
     assert!(b_seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn astra_steering_stays_on_the_active_socket_and_screens_input() {
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message as Frame;
+    let (up, seen) = start_upstream("verbatim").await;
+    let (gw, _rx) = serve(guarded(
+        up,
+        Security {
+            content: content(SecurityMode::Enforce),
+            ..Default::default()
+        },
+    ))
+    .await;
+    let mut socket = connect(gw).await;
+    let create = json!({"type":"response.create","model":"gpt-6.3-astra","input":"Plan a trip",
+        "tools":[{"type":"clock"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}});
+    socket
+        .send(Frame::Text(create.to_string().into()))
+        .await
+        .unwrap();
+    let first = next_json(&mut socket).await;
+    assert_eq!(first["reasoning"], create["reasoning"]);
+    let change = json!({"type":"response.steer","previous_response_id":"resp_active",
+        "input":format!("Include trains{}",smuggled("hidden text"))});
+    socket
+        .send(Frame::Text(change.to_string().into()))
+        .await
+        .unwrap();
+    let returned = next_json(&mut socket).await;
+    assert_eq!(returned["input"], "Include trains");
+    assert_eq!(returned["previous_response_id"], "resp_active");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}

@@ -652,6 +652,7 @@ async fn at_the_deadline_the_last_error_is_handed_over() {
     assert_eq!(r.status(), 502);
     let body = r.text().await.unwrap();
     assert!(body.contains("answered 503"), "{body}");
+    assert!(body.contains("(tried: 甲 ×3)"), "{body}");
     assert_eq!(up.hits(), 3);
     assert!(
         t.elapsed() < Duration::from_millis(1500),

@@ -2493,7 +2493,8 @@ pub(crate) fn failed_frame(err: GatewayError, response: Option<&str>) -> String 
 ///
 /// Codex 在 WS 上发的是 `{"type":"response.create", …}`，其余字段就是一个 Responses
 /// 请求：**按消息结构看**，和 HTTP 那条路一样只看调用方的消息、删也只删那里（见
-/// [`crate::guard::screen`]）。别的帧只用码位规则查整段原文（见
+/// [`crate::guard::screen`]）。持续推理中途的 `response.steer` 也带同样的 input。
+/// 别的帧只用码位规则查整段原文（见
 /// [`crate::guard::screen_raw`]）。Responses 的连接上一帧 `response.create` 是一轮的开头，
 /// 在 [`begin_turn`] 里查，结论挂在那一轮上报。
 fn screen_frame(state: &AppState, p: &Pipes, text: &str) -> Result<String, Msg> {
@@ -2503,7 +2504,12 @@ fn screen_frame(state: &AppState, p: &Pipes, text: &str) -> Result<String, Msg> 
     }
     let request = serde_json::from_str::<serde_json::Value>(text)
         .ok()
-        .is_some_and(|v| v.get("type").and_then(|t| t.as_str()) == Some("response.create"));
+        .is_some_and(|v| {
+            matches!(
+                v.get("type").and_then(|t| t.as_str()),
+                Some("response.create" | "response.steer")
+            )
+        });
     let (sc, dialect) = if request {
         let d = tw_dialect::ir::Dialect::Responses;
         (crate::guard::screen(s, d, text.as_bytes()), Some(d))

@@ -19,7 +19,7 @@
 use bytes::Bytes;
 
 use super::{Inbound, Started};
-use crate::error::GatewayError;
+use crate::error::{GatewayError, attempt_chain};
 use crate::failure::{Cause, Verdict};
 use crate::forward;
 use crate::server::{hop, hop_failed, note_health};
@@ -2024,14 +2024,14 @@ pub(super) async fn try_upstreams<'a>(
     };
     if !retries.rounds.is_empty() {
         tracing::info!(
-            chain = %attempts.join(" → "),
+            chain = %attempt_chain(&attempts),
             retries = retries.rounds.len(),
             "retried after a temporary failure; {} answered in the end",
             served.provider.name
         );
     } else if attempts.len() > 1 {
         tracing::info!(
-            chain = %attempts.join(" → "),
+            chain = %attempt_chain(&attempts),
             "failed over; {} answered in the end",
             served.provider.name
         );

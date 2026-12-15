@@ -85,6 +85,47 @@ pub fn decode_request(
         ));
     }
 
+    // These carry media or server state the IR cannot represent. Silently
+    // dropping just one part can turn a valid question into a different one.
+    let native_tool = |item: &Value| {
+        arr_of(item, "tools")
+            .iter()
+            .any(|t| matches!(str_of(t, "type"), Some("clock" | "video_read")))
+    };
+    let persistent = |item: &Value| {
+        item.pointer("/reasoning/experimental/persistent")
+            .is_some_and(|v| !v.is_null())
+    };
+    if persistent(v)
+        || native_tool(v)
+        || arr_of(v, "input")
+            .iter()
+            .any(|item| match str_of(item, "type") {
+                Some("additional_tools") => native_tool(item),
+                Some("configuration_update") => persistent(item),
+                Some(
+                    "reasoning_deadline"
+                    | "clock_call"
+                    | "clock_call_output"
+                    | "current_time_reminder"
+                    | "video_read_call"
+                    | "video_read_call_output"
+                    | "video_metadata_call"
+                    | "video_metadata_call_output",
+                ) => true,
+                _ => arr_of(item, "content").iter().any(|part| {
+                    matches!(
+                        str_of(part, "type"),
+                        Some("input_audio" | "input_video_reference")
+                    )
+                }),
+            })
+    {
+        return Err(Rejection(
+            "Persistent reasoning, native audio and video require a Responses upstream.".into(),
+        ));
+    }
+
     let mut r = Request {
         model: str_of(v, "model").unwrap_or_default().to_string(),
         max_tokens: u64_of(v, "max_output_tokens"),
@@ -998,6 +1039,21 @@ mod tests {
         let mut shape = ClientShape::default();
         let r = decode_request(&serde_json::from_str(s).unwrap(), &mut d, &mut shape)?;
         Ok((r, d.into_vec(), shape))
+    }
+
+    #[test]
+    fn native_responses_features_never_degrade_to_text() {
+        for body in [
+            json!({"input":[{"role":"user","content":[{"type":"input_audio","audio_url":"data:audio/mpeg;base64,YQ=="}]}]}),
+            json!({"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"vid"}]}]}),
+            json!({"input":[{"type":"video_read_call_output","call_id":"v","frames":[]}]}),
+            json!({"input":[{"type":"additional_tools","tools":[{"type":"video_read","execution":"server"}]}]}),
+            json!({"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}),
+            json!({"tools":[{"type":"clock"}]}),
+            json!({"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}),
+        ] {
+            assert!(decode(&body.to_string()).is_err(), "{body}");
+        }
     }
 
     fn encode(r: &Request, client: Dialect) -> (Value, Vec<String>) {

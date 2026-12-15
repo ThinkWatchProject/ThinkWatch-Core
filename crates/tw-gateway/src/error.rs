@@ -110,6 +110,24 @@ pub fn client_notice(detail: &Msg) -> String {
     format!("[ThinkWatch] {}", detail.text)
 }
 
+/// 只合并连续尝试同一上游的记录，次数包含首次尝试。换到别家再回来要保留顺序。
+/// 这里只生成显示用的摘要，路由事件照常保留每一跳。
+pub(crate) fn attempt_chain(attempts: &[String]) -> String {
+    use std::fmt::Write;
+
+    let mut chain = String::new();
+    for (i, group) in attempts.chunk_by(|a, b| a == b).enumerate() {
+        if i > 0 {
+            chain.push_str(" → ");
+        }
+        chain.push_str(&group[0]);
+        if group.len() > 1 {
+            write!(chain, " ×{}", group.len()).expect("writing to a String cannot fail");
+        }
+    }
+    chain
+}
+
 #[derive(Debug)]
 pub struct GatewayError {
     pub source: Source,
@@ -168,7 +186,7 @@ impl GatewayError {
         if attempts.is_empty() {
             return self;
         }
-        let chain = attempts.join(" → ");
+        let chain = attempt_chain(attempts);
         self.detail.text = format!("{} (tried: {chain})", self.detail.text);
         self.detail.args.insert("attempts".into(), chain);
         self
@@ -335,6 +353,28 @@ impl IntoResponse for GatewayError {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn repeated_attempts_are_counted_in_responses_errors() {
+        let error = GatewayError::upstream(msg!("t.upstream" => "cannot connect"))
+            .in_dialect(Dialect::Responses)
+            .with_attempts(&vec!["chatgpt".to_string(); 7]);
+        let expected = "[ThinkWatch] cannot connect (tried: chatgpt ×7)";
+        assert_eq!(error.detail.args["attempts"], "chatgpt ×7");
+        let body: serde_json::Value = serde_json::from_slice(&error.body_bytes()).unwrap();
+        assert_eq!(body["error"]["message"], expected);
+        let frame = tw_dialect::frame::parse(error.sse_frame().as_bytes()).unwrap();
+        let event: serde_json::Value = serde_json::from_str(&frame.data).unwrap();
+        assert_eq!(event["response"]["error"]["message"], expected);
+    }
+
+    #[test]
+    fn attempts_keep_failover_and_returns_in_order() {
+        assert_eq!(attempt_chain(&[]), "");
+        assert_eq!(attempt_chain(&["a".into()]), "a");
+        let attempts = ["a", "a", "b", "a", "a", "a"].map(String::from);
+        assert_eq!(attempt_chain(&attempts), "a ×2 → b → a ×3");
+    }
 
     async fn body_of(e: GatewayError) -> (StatusCode, String, serde_json::Value) {
         let r = e.into_response();
