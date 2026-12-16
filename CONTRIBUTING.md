@@ -122,6 +122,19 @@ registered, a config field silently swallowed. This project's first four
 real bugs were all in those seams. Tests that hit the live network are
 marked `#[ignore]` and don't run in CI.
 
+### Rerunning CI
+
+Each platform runs the gateway, the CLI (including process handover) and
+the remaining workspace packages in parallel. The required `check` job
+collects the results. Use `gh run rerun <run-id> --failed` after diagnosing
+a transient failure. A successful group keeps its result.
+
+PRs always run the full suite. On a push, CI can reuse the nextest results
+of a successful PR from this repository merged into `main` in the last
+24 hours. It checks the merge commit and the Git tree recorded by the PR
+runner. Missing evidence or a changed pricing snapshot runs every group.
+Formatting, Clippy, binary smoke tests and the release audit still run.
+
 ## Things that are load-bearing
 
 A PR that breaks one of these will be asked to change, regardless of how
