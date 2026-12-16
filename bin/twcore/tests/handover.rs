@@ -217,6 +217,16 @@ impl Bed {
         self.dir.path().join("twcore.draining").exists()
     }
 
+    // 接替者先写锁，再记录前任，最后才把控制面从 taking_over 切到 draining。
+    // 两条测试都扣着前任的长流，直到新进程确认了这个状态才放行。
+    fn is_draining(&self, pid: u32) -> bool {
+        self.lock_pid() == Some(pid)
+            && self.draining_marked()
+            && self
+                .status()
+                .is_some_and(|s| s["pid"] == pid && s["handover"] == "draining")
+    }
+
     /// 和桌面端一样，stdout、stderr 都接管道（桌面端退出时这两根管道的读端就没了）
     fn core_on_a_pipe(&self) -> Child {
         self.command()
@@ -417,12 +427,11 @@ async fn a_handover_under_load_refuses_no_connection_and_finishes_the_long_strea
         "锁没交给 b\n{}",
         bed.logs()
     );
-    // 控制面现在是 b 在答
-    let st = bed.status().unwrap();
-    assert_eq!(st["pid"].as_u64(), Some(b_pid as u64));
     assert!(
-        matches!(st["handover"].as_str(), Some("draining" | "idle")),
-        "{st}"
+        until(Duration::from_secs(10), || bed.is_draining(b_pid)).await,
+        "b 没有接管或没记下 a 在排空：{:?}\n{}",
+        bed.status(),
+        bed.logs()
     );
 
     // 长流在 a 上完整结束
@@ -905,13 +914,7 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
         bed.logs()
     );
     assert!(
-        until(Duration::from_secs(10), || {
-            bed.draining_marked()
-                && bed
-                    .status()
-                    .is_some_and(|s| s["pid"] == b_pid && s["handover"] == "draining")
-        })
-        .await,
+        until(Duration::from_secs(10), || bed.is_draining(b_pid)).await,
         "B 没有接管或没记下 A 在排空：{}",
         bed.logs()
     );
@@ -944,15 +947,11 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
     reap.0.push(bed.core("c"));
     let c_pid = reap.0[2].id();
     assert!(
-        until(Duration::from_secs(60), || bed
-            .status()
-            .is_some_and(|s| s["pid"].as_u64() == Some(c_pid as u64)))
-        .await,
-        "{}",
+        until(Duration::from_secs(60), || bed.is_draining(c_pid)).await,
+        "C 没有接管或没等 A 排空：{:?}\n{}",
+        bed.status(),
         bed.logs()
     );
-    assert_eq!(bed.lock_pid(), Some(c_pid));
-    assert_eq!(bed.status().unwrap()["handover"], "draining");
     for _ in 0..2 {
         quick(&client, bed.gateway).await.unwrap();
     }
