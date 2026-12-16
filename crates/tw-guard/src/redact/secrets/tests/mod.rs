@@ -165,6 +165,24 @@ fn saved(value: &str, kind: SavedSourceKind, name: &str, hosts: &[&str]) -> Save
 }
 
 #[test]
+fn explicit_saved_secrets_win_in_engineering_fields() {
+    for (name, len) in [("projectId", 32), ("sha256", 64)] {
+        let v = rnd(1, len, HEX);
+        let set = RuleSet::defaults().with_saved(vec![saved(
+            &v,
+            SavedSourceKind::AccessKey,
+            "local",
+            &[],
+        )]);
+        let text = format!("{name}: {v}");
+        let hits = scan_plain(&text, &set);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rule, Rule::Builtin("thinkwatch-saved-secret"));
+        assert_eq!(&text[hits[0].bytes.clone()], v);
+    }
+}
+
+#[test]
 fn saved_secrets_are_found_by_value_and_reported_by_source() {
     let key = rnd(1, 32, HEX);
     let pass = "p\"ss\\word-2026!";

@@ -568,3 +568,237 @@ fn short_numeric_lookup_keys_are_not_secrets_but_explicit_credentials_are() {
         assert_eq!(scan_plain(text, &RuleSet::defaults()).len(), 1, "{text}");
     }
 }
+
+fn assert_code_preserved(text: &str) {
+    let set = RuleSet::defaults();
+    let hits = scan_plain(text, &set);
+    assert!(hits.is_empty(), "{text}: {hits:?}");
+    let body = serde_json::json!({"input":[
+        {"type":"function_call_output","call_id":"call1","output":text},
+        {"type":"function_call","name":"edit","call_id":"call2",
+         "arguments":serde_json::json!({"command":text}).to_string()}
+    ]})
+    .to_string();
+    let (sent, ledger) = crate::redact::flow::replace(
+        crate::policy::Mode::Enforce,
+        &set,
+        body.clone().into(),
+        &Ledger::new(Scheme::SECRET),
+        crate::redact::flow::Shape::Generate(tw_dialect::ir::Dialect::Responses),
+    );
+    assert_eq!(std::str::from_utf8(&sent).unwrap(), body, "{text}");
+    assert!(ledger.is_empty());
+}
+
+#[test]
+fn source_syntax_is_not_a_credential_pair() {
+    for text in [
+        r#"payload = {'id': info['key'], 'title': dev}"#,
+        r#"{"id": info["key"], "title": dev}"#,
+        r#"const kind = ok ? 'key' : 'delta';"#,
+        r#"const kind = ok ? "token" : "alphaVersion2";"#,
+        r#"fields = ['seed', 'engine', 'params', 'state']"#,
+        r#"names = ["seed", "next"]"#,
+        r#"fields = ['id', 'node_signature', 'kind', 'status']"#,
+        r#"where name in ('device.key','label','name')"#,
+        r#"files = ['base.apk', 'split_one.apk', 'split_two.apk']"#,
+        r#"name = 'base.apk', 'file'"#,
+        "let pk: Ed25519Key = self.signing.verifying_key();",
+        "let privateKey: Option32 = get_key();",
+        "const token=++sequence;",
+        "activeToken=counter++;",
+        "const request = async (privateKey = config.keys.v2) => null;",
+        "elif args.command == 'acceptance-seed':\n    run_task",
+        r#"{"seed":42,"state":{"step":100}}"#,
+        "random_seed = 42",
+        "rngSeed: 42",
+        r#"{'Name': 'Class$$Render', 'Signature': 'void Render(int)', 'TypeSignature': 'vi'}"#,
+        r#"{"Signature":"int Method(Object obj)","TypeSignature":"ii"}"#,
+        r#"{"name":"Class$$Render","signature":"void Render(int)"}"#,
+    ] {
+        assert_code_preserved(text);
+    }
+    let go = format!("Test{}", "A".repeat(39));
+    assert_eq!(scan_plain(&go, &RuleSet::defaults()).len(), 1);
+    assert_code_preserved(&format!("func {go}(t *testing.T) {{"));
+}
+
+#[test]
+fn source_context_still_protects_literal_credentials() {
+    let value = "opaqueAlpha37";
+    for code in [
+        r#"headers.set("key", "VALUE")"#,
+        r#"headers = [("SIGNATURE", "VALUE")]"#,
+        r#"headers = [["X-API-KEY", "VALUE"]]"#,
+        r#"new Headers([["KEY", "VALUE"]])"#,
+        r#"headers.add_header("X-API-KEY", "VALUE")"#,
+        r#"request.setRequestHeader('X-API-KEY', 'VALUE')"#,
+        r#"headers['key'] = 'VALUE'"#,
+        r#"auth = {'signature':'VALUE'}"#,
+        r#"const token="VALUE";"#,
+        r#"activeToken='VALUE';"#,
+        r#"async (privateKey = "VALUE") => {}"#,
+        r#"let pk = "VALUE";"#,
+        r#"WALLET_PK=VALUE"#,
+        r#"signerPk = "VALUE""#,
+        r#"walletPK = "VALUE""#,
+        r#"apiKey: "VALUE""#,
+        r#"seed: "VALUE""#,
+        r#"['seed','params','state']; secret = 'VALUE'"#,
+    ] {
+        let text = code.replace("VALUE", value);
+        let h = scan_plain(&text, &RuleSet::defaults());
+        let found: Vec<_> = h.iter().map(|hit| &text[hit.bytes.clone()]).collect();
+        assert_eq!(found, [value], "{text}");
+    }
+    for text in [
+        r#"signature: "opaque(37)Alpha""#,
+        r#"{"wallet_seed":42, "state": "active"}"#,
+        r#"{"seed":"42", "state": "active"}"#,
+        r#"{"seed":9876543212345, "state": "active"}"#,
+    ] {
+        assert_eq!(scan_plain(text, &RuleSet::defaults()).len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn package_config_and_model_prices_survive_but_tokens_do_not() {
+    let option = format!("npm_config_{}", "ignore_scripts_and_optional_checks");
+    let npm = format!("npm_{}", rnd(1, 36, super::super::tests::samples::ALNUM));
+    for text in [
+        format!("{option}=false npm install"),
+        format!("export {option}=true"),
+        r#"input_cost_per_token="1.25e-06""#.into(),
+        r#"{"input_cost_per_token":1.25e-06,"output_cost_per_token":3.75E-06}"#.into(),
+        "input_cost_per_token = 1.250e-06".into(),
+        "cache_read_input_cost_per_token: 2.50e-07".into(),
+    ] {
+        assert_code_preserved(&text);
+    }
+    for (name, value) in [
+        ("NPM_TOKEN", npm.as_str()),
+        ("npm_config_auth_token", npm.as_str()),
+        ("input_cost_per_token", "opaqueAlpha37"),
+        ("AUTH_TOKEN", "1.25e-06"),
+    ] {
+        let text = format!("{name}={value}");
+        let h = scan_plain(&text, &RuleSet::defaults());
+        assert_eq!(h.len(), 1, "{name}");
+        assert_eq!(&text[h[0].bytes.clone()], value);
+    }
+}
+
+#[test]
+fn engineering_identifiers_and_digests_need_local_evidence() {
+    let uuid = sample("uuid").unwrap().hits[0].1.clone();
+    let compact = rnd(42, 32, HEX);
+    let hex = rnd(9, 64, HEX);
+    for (value, fields) in [
+        (
+            &uuid,
+            &[
+                "projectId",
+                "thread_id",
+                "taskId",
+                "run_id",
+                "action_id",
+                "tool_call_id",
+            ][..],
+        ),
+        (
+            &compact,
+            &["observation_id", "snapshot_id", "md5", "file_md5"][..],
+        ),
+        (
+            &hex,
+            &[
+                "sha256",
+                "sha_256",
+                "layout_sha256",
+                "artifact_sha256",
+                "config_hash",
+                "source_hash",
+                "checksum",
+                "fileHash",
+                "content_hash",
+            ][..],
+        ),
+    ] {
+        for field in fields {
+            assert_code_preserved(&format!("{field}: {value}"));
+            let json = serde_json::json!({(*field):value}).to_string();
+            assert_code_preserved(&json);
+            assert!(scan(&json, &RuleSet::defaults()).is_empty(), "{field}");
+        }
+    }
+    for s in [
+        format!("sha256:{hex}"),
+        format!("🗂 /tmp/codex-clipboard-{uuid}.png"),
+        format!("/home/u/.codex/visualizations/2026/12/15/{uuid}/image.png"),
+        format!("/home/u/.codex/sessions/2026/12/15/rollout-2026-12-15T12-00-00-{uuid}.jsonl"),
+        format!(r#"{{"run":"{uuid}","status":"complete"}}"#),
+        format!(r#"{{"id":"{uuid}","kind":"agent","model":"test"}}"#),
+    ] {
+        assert_code_preserved(&s);
+    }
+
+    // Naked values, ambiguous labels, auth, trading and tracking contexts keep
+    // their old behavior. Never make a request-wide exception for the same value.
+    let set = RuleSet::defaults();
+    for (value, fields) in [
+        (
+            &uuid,
+            &[
+                "id",
+                "order_id",
+                "trace_id",
+                "session_id",
+                "user_id",
+                "auth.projectId",
+                "apiKey",
+            ][..],
+        ),
+        (
+            &hex,
+            &[
+                "hash",
+                "password_hash",
+                "password_sha256",
+                "private_key_sha256",
+                "tx_hash",
+                "session_id",
+                "private_key",
+                "seed",
+            ][..],
+        ),
+    ] {
+        for field in fields {
+            let s = format!("{field}: {value}");
+            let h = scan_plain(&s, &set);
+            assert_eq!(h.len(), 1, "{field}");
+            assert_eq!(&s[h[0].bytes.clone()], value);
+        }
+    }
+    let body = serde_json::json!({
+        "projectId": uuid,"apiKey": uuid, "sha256": hex, "private_key": hex
+    })
+    .to_string();
+    let r = redact(&body, &set, Ledger::new(Scheme::SECRET));
+    let sent: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(sent["projectId"], uuid);
+    assert_eq!(sent["sha256"], hex);
+    assert_ne!(sent["apiKey"], uuid);
+    assert_ne!(sent["private_key"], hex);
+    assert_eq!(restore(&r.text, &r.ledger), body);
+
+    for s in [
+        format!("sha256: 0x{hex}"),
+        format!("https://example.org/?projectId={uuid}"),
+        format!("https://example.org/?sha256={hex}"),
+        format!("tx_hash: 0x{hex}"),
+    ] {
+        assert_eq!(scan_plain(&s, &set).len(), 1, "{s}");
+    }
+}
+
+mod regression;

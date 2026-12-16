@@ -190,6 +190,13 @@ pub(super) fn after_name(
         i += n;
     }
     i = skip_blank(b, i);
+    if b.get(i) == Some(&b':')
+        && b.get(i + 1) != Some(&b'=')
+        && (super::syntax::condition(&text[..name.start])
+            || super::syntax::declaration(&text[..name.start]))
+    {
+        return none;
+    }
     match (b.get(i), b.get(i + 1)) {
         (Some(b'='), Some(b'>')) | (Some(b':'), Some(b'=')) => i += 2,
         (Some(b'='), Some(b'=' | b'~')) | (Some(b':'), Some(b':')) => return none,
@@ -208,7 +215,7 @@ pub(super) fn after_name(
         && i >= *env_seen
         && let Some((from, to, end)) = env_value(b, i, env_seen)
     {
-        return push(text, from, to, placed).max(end);
+        return push(text, name, from, to, placed).max(end);
     }
     let (from, to) = if let Some((n, q)) = quote_at(b, i) {
         let from = i + n;
@@ -225,9 +232,12 @@ pub(super) fn after_name(
         if !closes(b, skip_blank(b, to)) {
             return to;
         }
+        if !url && super::syntax::expression(&text[name.clone()], &text[i..to], &text[to..]) {
+            return to;
+        }
         (i, to)
     };
-    push(text, from, to, placed)
+    push(text, name, from, to, placed)
 }
 
 /// `at` 处是一个 `&`：原样的，或者转义过的 `\u0026`
@@ -242,19 +252,30 @@ fn amp_at(b: &[u8], at: usize) -> bool {
 }
 
 /// 找到的值像不像口令，像就记下来。返回 `to`
-fn push(text: &str, from: usize, to: usize, placed: &mut Vec<Hit>) -> usize {
+fn push(text: &str, name: Range<usize>, from: usize, to: usize, placed: &mut Vec<Hit>) -> usize {
     let v = &text[from..to];
-    // 路径、URL、引用（`$X`、`%X%`、`@Value`、`!Ref`、`*alias`）不是口令
-    if v.starts_with(['/', '~', '.', '$', '%', '@', '!', '*', '&']) || v.contains("://") {
-        return to;
-    }
-    if super::credible(v, 8) {
+    if credential(&text[name], v) {
         placed.push(super::super::rules::builtin_hit(
             "config-assignment",
             from..to,
         ));
     }
     to
+}
+
+pub(super) fn credential(name: &str, v: &str) -> bool {
+    // Scientific notation contains both a digit and a letter, so it passes
+    // credible(). Only exempt finite numeric prices under a pricing field.
+    if ends_norm(name.as_bytes(), b"costpertoken").is_some()
+        && v.parse::<f64>().is_ok_and(f64::is_finite)
+    {
+        return false;
+    }
+    // 路径、URL、引用（`$X`、`%X%`、`@Value`、`!Ref`、`*alias`）不是口令
+    if v.starts_with(['/', '~', '.', '$', '%', '@', '!', '*', '&']) || v.contains("://") {
+        return false;
+    }
+    super::credible(v, 8)
 }
 
 /// `.env` 写法（`NAME=值`）的值，`i` 是 `=` 后面。返回 (值的起点, 终点, 引号收尾之后)，
