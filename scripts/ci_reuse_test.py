@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -39,6 +40,11 @@ class Reuse(unittest.TestCase):
                 ), patch("ci_reuse.tested", return_value=7) as lookup:
                     output.write_text("")
                     main()
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    packages = json.loads(fields["packages"])
+                    self.assertCountEqual(packages, ["twcore", "tw-gateway", "tw-control", "tw-guard"])
+                    self.assertEqual(fields["exclusions"].split(),
+                                     [arg for p in packages for arg in ("--exclude", p)])
                     self.assertEqual(lookup.called, expected)
                     self.assertIn("reuse=" + str(expected).lower(), output.read_text())
 

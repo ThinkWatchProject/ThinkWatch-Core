@@ -27,6 +27,8 @@ jobs:
     outputs:
       tree: ${{ steps.source.outputs.tree }}
       reuse: ${{ steps.source.outputs.reuse }}
+      packages: ${{ steps.source.outputs.packages }}
+      exclusions: ${{ steps.source.outputs.exclusions }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_reuse.py
 
-  # 网关和进程交接独立编译、独立重跑。其他包由下面三个平台任务运行，
+  # 网关、进程交接、控制面和脱敏各自独立重跑。剩余包由三个平台任务运行，
   # 新加的 crate 默认也会跑。只读各平台原有的 main 缓存。
   suites:
     needs: plan
@@ -50,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [linux, macos, windows]
-        package: [tw-gateway, twcore]
+        package: ${{ fromJSON(needs.plan.outputs.packages) }}
     runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-22.04' || format('{0}-latest', matrix.platform) }}
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +74,8 @@ jobs:
         with:
           shared-key: ${{ matrix.platform }}
           save-if: false
-      - run: bash scripts/wasm-toolchain.sh
+      - if: matrix.package != 'tw-guard'
+        run: bash scripts/wasm-toolchain.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.146
@@ -210,7 +213,7 @@ jobs:
       # 抖动会变成一条和代码无关的红，而那种红看几次就没人看了。
       - name: Other workspace tests
         if: needs.plan.outputs.reuse != 'true'
-        run: cargo nextest run --locked --workspace --exclude twcore --exclude tw-gateway --profile ci
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       # 编进这一版的沙箱是哪个 clang 编的、wasm 的哈希
       - name: Which compiler built the plugin sandbox
@@ -357,7 +360,7 @@ jobs:
       # 见 macOS 那一段
       - name: Other workspace tests
         if: needs.plan.outputs.reuse != 'true'
-        run: cargo nextest run --locked --workspace --exclude twcore --exclude tw-gateway --profile ci
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
         run: bash scripts/wasm-toolchain.sh record target
@@ -420,7 +423,7 @@ jobs:
       # 见 macOS 那一段
       - name: Other workspace tests
         if: needs.plan.outputs.reuse != 'true'
-        run: cargo nextest run --locked --workspace --exclude twcore --exclude tw-gateway --profile ci
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
         shell: bash

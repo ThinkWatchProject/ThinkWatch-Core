@@ -124,8 +124,10 @@ marked `#[ignore]` and don't run in CI.
 
 ### Rerunning CI
 
-Each platform runs the gateway, the CLI (including process handover) and
-the remaining workspace packages in parallel. The required `check` job
+Each platform runs the gateway, CLI (including handover), control plane,
+guard and remaining workspace packages in parallel. The CI plan generates
+the matrix and workspace exclusions from the same list in
+`scripts/ci_reuse.py`. The required `check` job
 collects the results. Use `gh run rerun <run-id> --failed` after diagnosing
 a transient failure. A successful group keeps its result.
 
@@ -243,6 +245,13 @@ or a sheet's override. "Yesterday's number doesn't match today's" is then
 answered on the request itself.
 
 ## Cutting a release
+
+A separate workflow warms the five native release caches on `main`.
+Only its trusted default-branch builds save dependencies. Changes to the
+warmup workflow or shared build action also exercise it on PRs, read-only.
+Tags always compile the actual workspace against the refreshed pricing
+snapshot, even on a cache hit. A missing cache just means a cold build.
+The warmup has no publication step and never gates a release.
 
 `twcore` ships inside the desktop app, and on its own for servers, so
 "which build is in there" has to be a fact somebody can check rather than

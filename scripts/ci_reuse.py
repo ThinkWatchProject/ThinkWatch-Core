@@ -5,6 +5,10 @@ import json
 import os
 import subprocess
 
+# Generate both sides of the partition from one list. Newly added crates
+# automatically run as part of the remaining workspace on all platforms.
+PACKAGES = ("tw-gateway", "twcore", "tw-control", "tw-guard")
+
 
 def api(path):
     out = subprocess.run(["gh", "api", "repos/" + os.environ["GITHUB_REPOSITORY"] + "/" + path],
@@ -50,6 +54,8 @@ def main():
             print(f"Could not verify earlier CI ({type(exc).__name__}). Running all tests.")
     print(f"Using passed tests from PR run {reuse}" if reuse else "Running all tests")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("packages=" + json.dumps(PACKAGES), file=output)
+        print("exclusions=" + " ".join("--exclude " + p for p in PACKAGES), file=output)
         print(f"tree={tree}", file=output)
         print(f"reuse={'true' if reuse else 'false'}", file=output)
 
