@@ -31,7 +31,8 @@ if priced < 1000:
 print(f"校验通过：共 {len(data)} 条记录，其中 {priced} 个模型带价格")
 PY
 
-gzip -9 -c "$TMP_JSON" > "$OUT_GZ"
+# 同一份价目表应生成相同字节。临时文件名和下载时间不能让 CI 误判数据变更。
+gzip -9 -n -c "$TMP_JSON" > "$OUT_GZ"
 
 python3 - "$TABLE_RS" "$TODAY" <<'PY'
 import re, sys

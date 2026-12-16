@@ -174,6 +174,10 @@ pub struct Handoff(Arc<HandoffInner>);
 
 struct HandoffInner {
     mode: watch::Sender<Mode>,
+    // 每个正在等 accept 的任务都拿一个凭证。关门之后等最后一个凭证归还，
+    // 才能确认旧进程不会再从共享套接字取连接。
+    gate: watch::Sender<Option<watch::Receiver<()>>>,
+    accepts: watch::Sender<()>,
     /// 此刻在听的：配置算出来的地址，和复制出来的句柄。换监听时跟着换。
     ///
     /// **弱引用**：句柄归 [`Bound`]。这里要是攥着一份，退场的监听器就关不掉 —— 内核
@@ -187,7 +191,10 @@ struct HandoffInner {
 
 impl Default for Handoff {
     fn default() -> Self {
+        let (accepts, permit) = watch::channel(());
         Self(Arc::new(HandoffInner {
+            gate: watch::channel(Some(permit)).0,
+            accepts,
             mode: watch::channel(Mode::Follow).0,
             held: Default::default(),
             up: watch::channel(false).0,
@@ -196,7 +203,35 @@ impl Default for Handoff {
     }
 }
 
+/// 交接确认写失败或被取消，旧进程必须恢复 accept。交接由单个任务串行发起。
+#[must_use]
+pub struct Paused<'a>(&'a Handoff);
+
+impl Paused<'_> {
+    pub fn commit(self) {
+        self.0.stop_accepting();
+    }
+}
+
+impl Drop for Paused<'_> {
+    fn drop(&mut self) {
+        let inner = &self.0.0;
+        if *inner.mode.borrow() != Mode::Stop {
+            inner.gate.send_replace(Some(inner.accepts.subscribe()));
+        }
+    }
+}
+
 impl Handoff {
+    /// 新进程已经在共享套接字上服务。回 CommitAck 前停住旧进程的所有 accept，
+    /// 但保留描述符，直到确认消息成功写出。
+    pub async fn pause_accepting(&self) -> Paused<'_> {
+        let guard = Paused(self);
+        self.0.gate.send_replace(None);
+        self.0.accepts.closed().await;
+        guard
+    }
+
     /// 先别跟配置换监听（新 core 提交之前）。**在 [`serve_with`] 之前调。**
     pub fn hold(&self) {
         self.0.mode.send_replace(Mode::Hold);
@@ -218,6 +253,7 @@ impl Handoff {
     /// （见模块文档）。之后 [`serve_with`] 返回 `Ok(())`，不再换监听。
     pub fn stop_accepting(&self) {
         self.0.mode.send_replace(Mode::Stop);
+        self.0.gate.send_replace(None);
     }
 
     /// 此刻在听的每一个：配置算出来的地址，和一个复制出来的句柄（交给新 core）。
@@ -267,6 +303,12 @@ impl Drop for Serving {
     }
 }
 
+#[derive(PartialEq)]
+enum Stop {
+    Rebind,
+    Handover,
+}
+
 /// 一个地址上的服务。
 struct Bound {
     /// 配置算出来的地址。比对「变没变」用它 —— 端口写 0 时实际拿到的每次都不一样
@@ -276,7 +318,7 @@ struct Bound {
     /// 复制出来的句柄，交接时交出去（见 [`Handoff::export`]）
     dup: Arc<std::net::TcpListener>,
     /// 发一下（或者丢掉）就停止接新连接，已经在跑的请求自己跑完
-    stop: tokio::sync::oneshot::Sender<()>,
+    stop: tokio::sync::oneshot::Sender<Stop>,
     /// 端口真正放掉的那一刻：axum 丢下了监听器
     released: tokio::sync::oneshot::Receiver<()>,
 }
@@ -284,7 +326,7 @@ struct Bound {
 impl Bound {
     /// 停止接新连接，等端口放掉。在跑的请求照常跑完，不用等它们。
     async fn release(self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(Stop::Rebind);
         // axum 收到信号后下一轮调度就丢下监听器；等不到也不能卡死换监听
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.released).await;
     }
@@ -296,19 +338,63 @@ impl Bound {
 /// 而「旧的先让出来」那一步要等的正是这一刻 —— 在它之前去绑，照样撞上。
 struct Tracked {
     inner: TcpListener,
+    gate: watch::Receiver<Option<watch::Receiver<()>>>,
+    pending: watch::Sender<()>,
     _released: tokio::sync::oneshot::Sender<()>,
+}
+
+// TCP 已经 accept、HTTP 还没开始的连接也算在交接里。收到第一个请求或
+// 客户端自己断开时释放凭证。已经开始的请求由 hyper 的优雅关闭负责。
+#[derive(Clone, Debug)]
+struct Peer {
+    addr: SocketAddr,
+    first: Arc<std::sync::Mutex<Option<watch::Receiver<()>>>>,
+}
+
+async fn first_request(mut request: axum::extract::Request) -> axum::extract::Request {
+    use axum::extract::ConnectInfo;
+    if let Some(ConnectInfo(peer)) = request.extensions_mut().remove::<ConnectInfo<Peer>>() {
+        if let Ok(mut first) = peer.first.lock() {
+            first.take();
+        }
+        request.extensions_mut().insert(ConnectInfo(peer.addr));
+    }
+    request
 }
 
 impl axum::serve::Listener for Tracked {
     type Io = tokio::net::TcpStream;
-    type Addr = SocketAddr;
+    type Addr = Peer;
 
-    fn accept(&mut self) -> impl std::future::Future<Output = (Self::Io, Self::Addr)> + Send {
-        axum::serve::Listener::accept(&mut self.inner)
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let permit = self.gate.borrow_and_update().clone();
+            tokio::select! {
+                biased;
+                r = self.gate.changed() => {
+                    if r.is_err() {
+                        // 监听任务结束，等 axum 收到停机信号。
+                        std::future::pending::<()>().await;
+                    }
+                }
+                (io, addr) = axum::serve::Listener::accept(&mut self.inner), if permit.is_some() => {
+                    return (io, Peer::new(addr, Some(self.pending.subscribe())));
+                }
+            }
+        }
     }
 
-    fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.inner.local_addr()
+    fn local_addr(&self) -> std::io::Result<Peer> {
+        self.inner.local_addr().map(|addr| Peer::new(addr, None))
+    }
+}
+
+impl Peer {
+    fn new(addr: SocketAddr, first: Option<watch::Receiver<()>>) -> Self {
+        Self {
+            addr,
+            first: Arc::new(std::sync::Mutex::new(first)),
+        }
     }
 }
 
@@ -335,15 +421,19 @@ fn start(
     let actual = listener.local_addr()?;
     let dup = Arc::new(dup_listener(&listener)?);
     tracing::info!(%actual, "the gateway is listening");
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel::<()>();
     let st = state.clone();
+    let gate = handoff.0.gate.subscribe();
+    let pending = watch::channel(()).0;
     let serving = Serving::enter(&handoff.0.serving);
     tokio::spawn(async move {
         let _serving = serving;
         use axum::serve::ListenerExt;
         let listener = Tracked {
             inner: listener,
+            gate,
+            pending: pending.clone(),
             _released: release,
         }
         // 自己的监听器要经 `tap_io` 才拿得到对端地址（axum 只给 TcpListener
@@ -353,10 +443,16 @@ fn start(
         // 少了它，来源白名单收到的永远是 unwrap 出来的默认值。
         let r = axum::serve(
             listener,
-            router(st).into_make_service_with_connect_info::<SocketAddr>(),
+            router(st)
+                .layer(axum::middleware::map_request(first_request))
+                .into_make_service_with_connect_info::<Peer>(),
         )
         .with_graceful_shutdown(async move {
-            let _ = stopped.await;
+            if stopped.await == Ok(Stop::Handover) {
+                // 不能让只连不写的客户端无限期拖住交接。
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), pending.closed()).await;
+            }
         })
         .await;
         match r {
@@ -383,7 +479,7 @@ fn publish(state: &AppState, handoff: &Handoff, bound: &[Bound], error: Option<M
 fn stop_all(handoff: &Handoff, bound: Vec<Bound>) {
     for b in bound {
         tracing::info!(addr = %b.actual, "handed over; no longer accepting here");
-        let _ = b.stop.send(());
+        let _ = b.stop.send(Stop::Handover);
     }
     if let Ok(mut g) = handoff.0.held.lock() {
         g.clear();
@@ -405,12 +501,13 @@ pub(crate) async fn serve_detached(
     let listener = TcpListener::bind(want)
         .await
         .map_err(|e| std::io::Error::new(e.kind(), format!("{}", bind_failure(want, &e))))?;
-    let bound = start(&state, &Handoff::default(), want, listener)?;
+    let handoff = Handoff::default();
+    let bound = start(&state, &handoff, want, listener)?;
     let actual = bound.actual;
     state.set_listening(snapshot(std::slice::from_ref(&bound), None));
     // 丢掉 `Bound` 就停止接新连接：把它留在一个不会结束的任务里
     tokio::spawn(async move {
-        let _bound = bound;
+        let _listening = (bound, handoff);
         std::future::pending::<()>().await
     });
     Ok(actual)
@@ -600,7 +697,7 @@ pub async fn serve_with(
             Ok(l) => {
                 for b in gone {
                     tracing::info!(addr = %b.actual, "no longer wanted; draining");
-                    let _ = b.stop.send(());
+                    let _ = b.stop.send(Stop::Rebind);
                 }
                 l
             }

@@ -232,3 +232,77 @@ async fn secondary_listeners_share_identity_and_are_included_in_handover() {
     hand.stop_accepting();
     serving.await.unwrap().unwrap();
 }
+
+/// TCP 已连上，客户端还没写出第一批字节。此时直接告诉 hyper 停机，它会把
+/// 这条连接当成空闲连接关掉。客户端第一次请求就会收到 EOF 或 RST。
+#[tokio::test]
+async fn an_accepted_first_request_survives_commit_before_its_first_byte() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let c = cfg(0);
+    let state = tw_gateway::AppState::new(c.clone()).unwrap();
+    let hand = Handoff::default();
+    let server = tokio::spawn(tw_gateway::listen::serve_with(
+        state.clone(),
+        c.listen.gateway,
+        false,
+        hand.clone(),
+        vec![],
+    ));
+    hand.listening().await;
+    let mut client = tokio::net::TcpStream::connect(state.listening().primary().unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    hand.stop_accepting();
+    server.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    client
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+}
+
+#[tokio::test]
+async fn a_failed_ack_resumes_accept_on_the_same_listener() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let c = cfg(0);
+    let state = tw_gateway::AppState::new(c.clone()).unwrap();
+    let hand = Handoff::default();
+    let server = tokio::spawn(tw_gateway::listen::serve_with(
+        state.clone(),
+        c.listen.gateway,
+        false,
+        hand.clone(),
+        vec![],
+    ));
+    hand.listening().await;
+    let addr = state.listening().primary().unwrap();
+    let pause = tokio::time::timeout(Duration::from_secs(5), hand.pause_accepting())
+        .await
+        .unwrap();
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), client.read_u8())
+            .await
+            .is_err()
+    );
+    drop(pause);
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+    hand.pause_accepting().await.commit();
+    server.await.unwrap().unwrap();
+}

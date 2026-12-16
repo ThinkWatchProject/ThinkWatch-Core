@@ -1,0 +1,34 @@
+name: Build Core for release
+description: Use the same native toolchain, cache and Cargo flags for warmup and release
+inputs:
+  target:
+    description: Native Rust target triple
+    required: true
+  warm:
+    description: Populate the dependency cache without packaging
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.target }}, wasm32-unknown-unknown
+    # Cache only dependencies. Tag runs can restore main's cache but cannot
+    # write it or skip compiling the tagged sources and pricing overlay.
+    - uses: Swatinem/rust-cache@v2
+      id: cache
+      with:
+        shared-key: release-${{ inputs.target }}
+        cache-bin: false
+        save-if: ${{ inputs.warm == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    # Linux writes TW_WASM_CLANG and TW_WASM_AR to GITHUB_ENV for the next step.
+    - name: Prepare the plugin sandbox toolchain
+      if: inputs.warm != 'true' || steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/wasm-toolchain.sh
+    - name: Build twcore and the plugin sandbox
+      if: inputs.warm != 'true' || steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TW_TRIPLE: ${{ inputs.target }}
+      run: cargo build --locked --release -p twcore -p tw-plugin --target "$TW_TRIPLE"

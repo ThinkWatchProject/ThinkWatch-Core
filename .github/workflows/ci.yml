@@ -18,9 +18,99 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tree: ${{ steps.source.outputs.tree }}
+      reuse: ${{ steps.source.outputs.reuse }}
+      packages: ${{ steps.source.outputs.packages }}
+      exclusions: ${{ steps.source.outputs.exclusions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.use-release-pricing
+        with:
+          name: pricing-snapshot
+          path: crates/tw-pricing
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_reuse.py
+
+  # 网关、进程交接、控制面和脱敏各自独立重跑。剩余包由三个平台任务运行，
+  # 新加的 crate 默认也会跑。只读各平台原有的 main 缓存。
+  suites:
+    needs: plan
+    if: needs.plan.outputs.reuse != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, macos, windows]
+        package: ${{ fromJSON(needs.plan.outputs.packages) }}
+    runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-22.04' || format('{0}-latest', matrix.platform) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: inputs.use-release-pricing
+        with:
+          name: pricing-snapshot
+          path: crates/tw-pricing
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Use the same Windows linker as the workspace job
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.platform }}
+          save-if: false
+      - if: matrix.package != 'tw-guard'
+        run: bash scripts/wasm-toolchain.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.146
+      - run: cargo nextest run --locked --profile ci -p ${{ matrix.package }}
+
+  # 分支保护要求 check。任一分组失败或意外跳过，都不能合并。
+  check:
+    needs: [plan, basics, suites, macos, windows, linux]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required checks ran or matched an identical tested tree
+        env:
+          PLAN: ${{ needs.plan.result }}
+          BASICS: ${{ needs.basics.result }}
+          REUSE: ${{ needs.plan.outputs.reuse }}
+          SUITES: ${{ needs.suites.result }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          LINUX: ${{ needs.linux.result }}
+        run: |
+          set -eu
+          test "$PLAN/$BASICS/$MACOS/$WINDOWS/$LINUX" = success/success/success/success/success
+          if [ "$REUSE" = true ]; then
+            test "$GITHUB_EVENT_NAME" = push
+            test "$SUITES" = skipped
+          else
+            test "$SUITES" = success
+          fi
+
   # **和平台无关的几关**：格式、沙箱胶水的 clippy、前端类型导出、发布页正文。放在
   # Linux 上一次跑完，不占 macOS 的机器，也不拖慢 macOS 那一档。
-  check:
+  basics:
+    needs: plan
+    name: Sources ${{ needs.plan.outputs.tree }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +125,8 @@ jobs:
       # 发出去的文件、说明里有没有混进中文。只要 Python，放在编译之前
       - name: Release page text
         run: python3 scripts/release_notes_test.py
+
+      - run: python3 scripts/ci_reuse_test.py
 
       - name: Plugin build provenance recorder
         run: python3 scripts/wasm_toolchain_test.py
@@ -81,6 +173,7 @@ jobs:
 
   # **桌面版的主平台。**和 Linux、Windows 两档一样：clippy、测试、真二进制。
   macos:
+    needs: plan
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,13 +205,15 @@ jobs:
       # 改环境变量的那几条也不会互相干扰。版本钉死，升级是一次有意的改动。工作区没有
       # 文档测试（`cargo test --doc` 一条都没有），nextest 不跑它们不丢东西
       - uses: taiki-e/install-action@v2
+        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 默认不跑打真实网络的那些（它们标了 #[ignore]）—— CI 上的网络
       # 抖动会变成一条和代码无关的红，而那种红看几次就没人看了。
-      - name: Test
-        run: cargo nextest run --workspace --profile ci
+      - name: Other workspace tests
+        if: needs.plan.outputs.reuse != 'true'
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       # 编进这一版的沙箱是哪个 clang 编的、wasm 的哈希
       - name: Which compiler built the plugin sandbox
@@ -229,6 +324,7 @@ jobs:
   #
   # 不重复跑 `cargo fmt`：格式和平台无关。
   linux:
+    needs: plan
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -257,12 +353,14 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - uses: taiki-e/install-action@v2
+        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 见 macOS 那一段
-      - name: Test
-        run: cargo nextest run --workspace --profile ci
+      - name: Other workspace tests
+        if: needs.plan.outputs.reuse != 'true'
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
         run: bash scripts/wasm-toolchain.sh record target
@@ -277,6 +375,7 @@ jobs:
   #
   # 不重复跑 `cargo fmt`：格式和平台无关，跑两遍只是慢一倍。
   windows:
+    needs: plan
     runs-on: windows-latest
     # **链接是这一档最慢的部分**：一百多个测试程序，每个都要链接一遍。不写调试信息就不用
     # 生成 PDB，rust-lld 也比 MSVC 的 link.exe 快得多。只在 CI 上这样：本机调试要行号，
@@ -317,12 +416,14 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - uses: taiki-e/install-action@v2
+        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 见 macOS 那一段
-      - name: Test
-        run: cargo nextest run --workspace --profile ci
+      - name: Other workspace tests
+        if: needs.plan.outputs.reuse != 'true'
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
         shell: bash

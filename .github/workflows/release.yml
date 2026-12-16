@@ -49,6 +49,10 @@ jobs:
           if-no-files-found: error
 
   ci:
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     needs: pricing-snapshot
     uses: ./.github/workflows/ci.yml
     with:
@@ -70,27 +74,10 @@ jobs:
         with:
           name: pricing-snapshot
           path: crates/tw-pricing
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/build-core
         with:
-          # wasm32：插件沙箱里的 QuickJS（crates/tw-plugin/build.rs）
-          targets: aarch64-apple-darwin, wasm32-unknown-unknown
-      # **只读不存。**tag 上的运行读得到的缓存只有两处：这个 tag 自己的、默认分支
-      # （main）的。存下来的缓存挂在这个 tag 名下，下一个 tag 读不到，等于白占仓库
-      # 10 GB 的缓存额度 —— 还会把 main 上 CI 天天在用的缓存挤掉
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: false
+          target: aarch64-apple-darwin
 
-      # 编插件沙箱要一个能出 wasm 的 clang：Homebrew 的 llvm
-      - name: Toolchain for the plugin sandbox
-        run: bash scripts/wasm-toolchain.sh
-
-      # `-p tw-plugin`：网关还没接上插件之前，它不在 twcore 的依赖里，不点名就
-      # 没人编它 —— 而这条流水线要证明的正是每个目标平台都编得出沙箱
-      - name: Build
-        run: cargo build --locked --release -p twcore -p tw-plugin --target aarch64-apple-darwin
-
-      # 这个平台的沙箱是哪个 clang 编的、wasm 的哈希：进摘要，也交给 publish
       - name: Which compiler built the plugin sandbox
         run: bash scripts/wasm-toolchain.sh record target/aarch64-apple-darwin/release guest-build/aarch64-apple-darwin.txt
       - uses: actions/upload-artifact@v4
@@ -105,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           BIN=target/aarch64-apple-darwin/release/twcore
-          file "$BIN" | grep -q arm64
+          grep -q arm64 <<< "$(file "$BIN")"
           GOT=$("$BIN" --version | awk '{print $2}')
           # 排练时没有 tag 可对，只把版本打出来
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -161,22 +148,9 @@ jobs:
         with:
           name: pricing-snapshot
           path: crates/tw-pricing
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/build-core
         with:
-          targets: ${{ matrix.target }}, wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          # 见 twcore 那一段
-          save-if: false
-
-      # 镜像预装的 LLVM（C:\Program Files\LLVM）；没有就装官方发行版
-      - name: Toolchain for the plugin sandbox
-        shell: bash
-        run: bash scripts/wasm-toolchain.sh
-
-      - name: Build
-        run: cargo build --locked --release -p twcore -p tw-plugin --target ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - name: Which compiler built the plugin sandbox
         shell: bash
@@ -305,21 +279,9 @@ jobs:
         with:
           name: pricing-snapshot
           path: crates/tw-pricing
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/build-core
         with:
-          targets: ${{ matrix.target }}, wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          # 见 twcore 那一段
-          save-if: false
-
-      # 两种 runner 都预装 clang-15，两个架构用同一个版本（见脚本）
-      - name: Toolchain for the plugin sandbox
-        run: bash scripts/wasm-toolchain.sh
-
-      - name: Build
-        run: cargo build --locked --release -p twcore -p tw-plugin --target ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - name: Which compiler built the plugin sandbox
         run: bash scripts/wasm-toolchain.sh record "target/${{ matrix.target }}/release" "guest-build/${{ matrix.target }}.txt"
@@ -342,7 +304,7 @@ jobs:
           set -euo pipefail
           BIN=target/${{ matrix.target }}/release/twcore
           file "$BIN"
-          file "$BIN" | grep -q "$FILE_ARCH"
+          grep -q "$FILE_ARCH" <<< "$(file "$BIN")"
 
           MAX_GLIBC=2.35
           NEED=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
