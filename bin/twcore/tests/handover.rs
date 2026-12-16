@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -44,12 +44,12 @@ fn spare_port() -> u16 {
         .port()
 }
 
-/// 假的 Anthropic 上游：请求体里有 `slow` 就慢慢流（每 200 毫秒一段，`chunks` 段），
+/// 假的 Anthropic 上游：请求体里有 `slow` 就慢慢流（每 200 毫秒一段，至少 `chunks` 段，等测试放行才结束），
 /// 否则立刻答一条。
-async fn upstream(chunks: usize) -> SocketAddr {
+async fn upstream(chunks: usize, finish: Arc<AtomicBool>) -> SocketAddr {
     let app = Router::new().route(
         "/v1/messages",
-        post(move |body: String| async move {
+        post(move |axum::extract::State(finish), body: String| async move {
             if !body.contains("slow") {
                 return axum::response::Response::builder()
                     .header("content-type", "application/json")
@@ -58,13 +58,13 @@ async fn upstream(chunks: usize) -> SocketAddr {
                     ))
                     .unwrap();
             }
-            let stream = async_stream(chunks);
+            let stream = async_stream(chunks, finish);
             axum::response::Response::builder()
                 .header("content-type", "text/event-stream")
                 .body(axum::body::Body::from_stream(stream))
                 .unwrap()
         }),
-    );
+    ).with_state(finish);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let a = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -73,6 +73,7 @@ async fn upstream(chunks: usize) -> SocketAddr {
 
 fn async_stream(
     chunks: usize,
+    finish: Arc<AtomicBool>,
 ) -> impl futures::Stream<Item = Result<String, std::convert::Infallible>> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<String, std::convert::Infallible>>(4);
     tokio::spawn(async move {
@@ -89,11 +90,13 @@ fn async_stream(
                 r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
             )))
             .await;
-        for i in 0..chunks {
+        let mut i = 0;
+        while i < chunks || !finish.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let d = format!(
                 r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"part{i} "}}}}"#
             );
+            i += 1;
             if tx.send(Ok(ev("content_block_delta", &d))).await.is_err() {
                 return;
             }
@@ -127,6 +130,7 @@ fn tokio_stream_from<T: Send + 'static>(
 struct Bed {
     dir: tempfile::TempDir,
     gateway: SocketAddr,
+    finish: Arc<AtomicBool>,
 }
 
 impl Bed {
@@ -144,7 +148,8 @@ impl Bed {
     }
 
     async fn with_client(chunks: usize, client_extra: &str) -> Bed {
-        let up = upstream(chunks).await;
+        let finish = Arc::new(AtomicBool::new(false));
+        let up = upstream(chunks, finish.clone()).await;
         let dir = short_dir();
         let port = spare_port();
         let cfg = format!(
@@ -153,6 +158,7 @@ impl Bed {
         std::fs::write(dir.path().join("config.yaml"), cfg).unwrap();
         Bed {
             dir,
+            finish,
             gateway: SocketAddr::from(([127, 0, 0, 1], port)),
         }
     }
@@ -345,6 +351,7 @@ async fn a_handover_under_load_refuses_no_connection_and_finishes_the_long_strea
 
     // 一条长流，交接前开始（约 5 秒）
     let gw = bed.gateway;
+    let (started, first_response) = tokio::sync::oneshot::channel();
     let long = tokio::spawn(async move {
         let r = fresh_client()
             .post(format!("http://{gw}/v1/messages"))
@@ -355,12 +362,13 @@ async fn a_handover_under_load_refuses_no_connection_and_finishes_the_long_strea
             .send()
             .await
             .map_err(|e| format!("{e:?}"))?;
+        let _ = started.send(());
         let body = r.text().await.map_err(|e| format!("{e:?}"))?;
         Ok::<String, String>(body)
     });
 
     // 压测：几路并发，每个请求一条新连接
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
     let (ok, bad) = (
         Arc::new(AtomicUsize::new(0)),
         Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -381,7 +389,11 @@ async fn a_handover_under_load_refuses_no_connection_and_finishes_the_long_strea
             }
         }));
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 等 A 实际接下长流，慢机器也不靠启动时长猜它归谁。
+    tokio::time::timeout(Duration::from_secs(30), first_response)
+        .await
+        .unwrap()
+        .unwrap();
 
     // arm，然后起接替者（桌面端的顺序：arm → 自己重启 → 新的桌面端起新 core）
     let armed = bed.call(
@@ -414,6 +426,7 @@ async fn a_handover_under_load_refuses_no_connection_and_finishes_the_long_strea
     );
 
     // 长流在 a 上完整结束
+    bed.finish.store(true, Ordering::Relaxed);
     let body = long.await.unwrap().expect("长流断了");
     assert!(body.contains("part24"), "长流没收全：{body}");
     assert!(body.contains("message_stop"), "长流没收尾：{body}");
@@ -849,7 +862,7 @@ async fn an_arm_is_called_off_when_the_desktop_app_did_not_restart() {
 /// 排空，就以「前任在排空」起来、请求号跳过去、等 A 退了才开库；开库之后用量以库为准、不重算。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_core_waiting() {
-    let bed = Bed::with_daily_limit(450).await; // 长流约 90 秒
+    let bed = Bed::with_daily_limit(1).await; // 持续发送，直到 C 已经处理完两个请求
     let mut reap = Reap(vec![bed.core("a")]);
     assert!(
         until(Duration::from_secs(60), || bed.status().is_some()).await,
@@ -862,6 +875,7 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
         quick(&client, bed.gateway).await.unwrap();
     }
     let gw = bed.gateway;
+    let (started, first_response) = tokio::sync::oneshot::channel();
     let long = tokio::spawn(async move {
         let r = fresh_client()
             .post(format!("http://{gw}/v1/messages"))
@@ -872,9 +886,14 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
             .send()
             .await
             .map_err(|e| format!("{e:?}"))?;
+        let _ = started.send(());
         r.text().await.map_err(|e| format!("{e:?}"))
     });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // 等 A 实际接下长流，慢机器也不靠启动时长猜它归谁。
+    tokio::time::timeout(Duration::from_secs(30), first_response)
+        .await
+        .unwrap()
+        .unwrap();
 
     // A → B
     assert!(bed.arm(60).is_some_and(|v| v["version"] == 1));
@@ -885,8 +904,17 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
         "{}",
         bed.logs()
     );
-    assert_eq!(bed.status().unwrap()["handover"], "draining");
-    assert!(bed.draining_marked(), "没记下 A 在排空");
+    assert!(
+        until(Duration::from_secs(10), || {
+            bed.draining_marked()
+                && bed
+                    .status()
+                    .is_some_and(|s| s["pid"] == b_pid && s["handover"] == "draining")
+        })
+        .await,
+        "B 没有接管或没记下 A 在排空：{}",
+        bed.logs()
+    );
 
     // B 自己的请求：A 排空期间库没开，照样结算（过了 60 秒的宽限期也不丢）
     for _ in 0..5 {
@@ -935,6 +963,7 @@ async fn a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_cor
     );
 
     // 长流在 A 上收完，A 退出；C 回到平常、开库
+    bed.finish.store(true, Ordering::Relaxed);
     let body = long.await.unwrap().expect("长流断了");
     assert!(body.contains("message_stop"), "{body}");
     assert!(

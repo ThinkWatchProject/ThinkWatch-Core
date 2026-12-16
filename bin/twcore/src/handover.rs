@@ -597,10 +597,14 @@ async fn give(core: &Core, mut link: Link, refuse: bool) -> Given {
     // 这条连接随之关掉，迟到的 Commit 没人回 CommitAck，接替者自己退出
     match tokio::time::timeout(TAKEOVER_LIMIT, link.recv()).await {
         Ok(Ok((Message::Commit, _))) => {
-            // 先回 CommitAck 再停止 accept：回不出去（接替者已经没了）就当没提交，这边的
-            // 监听还都在，接着服务。回出去了才停 —— 接替者收到它才把自己当主
+            // 新进程已经在听。先暂停旧进程的 accept，再让它接管锁和请求号；
+            // 写不出去时丢掉暂停凭证，保留全部监听并恢复接收。
+            let paused = core.gateway.pause_accepting().await;
             match link.send(&Message::CommitAck).await {
-                Ok(()) => Given::Committed(link),
+                Ok(()) => {
+                    paused.commit();
+                    Given::Committed(link)
+                }
                 Err(e) => {
                     tracing::warn!("the commit could not be acknowledged: {e}");
                     Given::Abandoned { strike: true }
@@ -637,8 +641,6 @@ async fn refuse_with(link: &mut Link, reason: String) -> Given {
 async fn drain(core: &Core, mut link: Link) {
     tracing::info!("committed; the successor takes new requests from now on");
     core.handed_over.store(true, Ordering::SeqCst);
-    // 停止 accept：**只丢自己的句柄**，内核队列里没被接受的连接由接替者取走
-    core.gateway.stop_accepting();
     // 远程控制端口：从它进来的连接现在断开，远端按断线重连连到接替者
     core.control.remote.stop_accepting();
     let mut settled = core.state.begin_drain();
