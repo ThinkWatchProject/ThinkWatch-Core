@@ -28,6 +28,7 @@ pub(super) mod crypto;
 pub(super) mod place;
 pub(crate) mod saved;
 mod shapes;
+mod syntax;
 
 pub(super) use place::ANCHORS as PLACE_ANCHORS;
 

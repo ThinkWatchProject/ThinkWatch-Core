@@ -383,7 +383,7 @@ fn blank_at(b: &[u8], i: usize) -> usize {
 }
 
 /// 鉴权方式的那个词（`Bearer`、`Basic` ……），后面跟着空格或者制表符
-const SCHEMES: &[&str] = &["bearer", "basic", "token", "bot"];
+pub(super) const SCHEMES: &[&str] = &["bearer", "basic", "token", "bot"];
 
 /// `Authorization: Bearer …`、`x-api-key: …` 的值。`s..e` 是头名。
 ///
@@ -391,7 +391,7 @@ const SCHEMES: &[&str] = &["bearer", "basic", "token", "bot"];
 /// `headers['x-api-key'] = '…'`），Go 的 `Header.Set("Authorization", "Bearer …")`。值紧跟
 /// 在冒号、等号或逗号后面（中间可以有空格和一个引号）；其余写法（隔着别的词、换了行）不认。
 /// 返回往后看到了哪儿
-fn header(text: &str, s: usize, e: usize, placed: &mut Vec<Hit>) -> usize {
+pub(super) fn header(text: &str, s: usize, e: usize, placed: &mut Vec<Hit>) -> usize {
     let b = text.as_bytes();
     let auth = b[s..e].len() >= "authorization".len()
         && b[e - "authorization".len()..e].eq_ignore_ascii_case(b"authorization");
@@ -403,6 +403,7 @@ fn header(text: &str, s: usize, e: usize, placed: &mut Vec<Hit>) -> usize {
         }
     }
     i = skip_blank(b, i);
+    let comma = b.get(i) == Some(&b',');
     match b.get(i) {
         Some(b':' | b',') => i += 1,
         Some(b'=') if b.get(i + 1) != Some(&b'=') => i += 1,
@@ -429,6 +430,9 @@ fn header(text: &str, s: usize, e: usize, placed: &mut Vec<Hit>) -> usize {
         }
     }
     let end = run(b, i, token68);
+    if comma && !super::syntax::credential_pair(&text[..s], &text[s..e], &text[end..]) {
+        return e;
+    }
     // 后面紧跟着模板、调用、下标的是一段表达式的开头，不是一个值
     if matches!(b.get(end), Some(b'{' | b'(' | b'$' | b'[')) {
         return end;

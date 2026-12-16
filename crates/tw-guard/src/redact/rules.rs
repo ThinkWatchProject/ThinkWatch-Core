@@ -1060,6 +1060,9 @@ fn classify_prefixed(tok: &str, set: &RuleSet, openai: bool) -> Option<&'static 
         if let Some(t) = tok.strip_prefix(prefix)
             && t.len() >= min_tail
             && tail_fits(tail, t)
+            // npm exports options as npm_config_<name>. The extra underscore
+            // cannot occur in a token's base62 payload. Still scan the RHS.
+            && !(id == "npm-token" && t.starts_with("config_"))
         {
             // 前缀认出来了但这条关着 —— **不再往下猜**。`sk-ant-…` 关掉之后
             // 不该被当成一把 OpenAI 老式 key 换掉

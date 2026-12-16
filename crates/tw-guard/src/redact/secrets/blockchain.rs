@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256, Sha512};
 use super::super::rules::{Hit, RuleSet, builtin_hit, json_string_spans};
 use super::crypto::{base58, base58_alphabet, base58check};
 
+mod identifiers;
+mod records;
+
 pub(in crate::redact) const IDS: &[&str] = &[
     "uuid",
     "crypto-hex-key",
@@ -30,7 +33,11 @@ pub(in crate::redact) const IDS: &[&str] = &[
 ];
 
 pub(in crate::redact) fn on(set: &RuleSet) -> bool {
-    IDS.iter().any(|id| set.is_on(id))
+    IDS.iter().any(|id| set.is_on(id)) || extra_fields(set)
+}
+
+fn extra_fields(set: &RuleSet) -> bool {
+    set.is_on("config-assignment") || set.is_on("auth-header-credential")
 }
 
 fn shapes() -> &'static Regex {
@@ -47,6 +54,7 @@ fn names() -> &'static Regex {
     RE.get_or_init(|| Regex::new(&format!("(?P<name>{})(?:$|[^a-zA-Z0-9_])", concat!(
         r"(?i:[a-z0-9_.-]*(?:private[_-]?key(?:[_-]?(?:bytes|hex))?|secret[_-]?key(?:[_-]?(?:bytes|hex))?|secret[_-]?uri|keypair|api[_-]?key|api[_-]?secret|access[_-]?key(?:[_-]?id)?|wallet[_-]?secret|key[_-]?secret|passphrase|mnemonic|seed(?:[_-]?(?:phrase|hex|bytes))?|recovery[_-]?(?:phrase|seed|codes?|shares?)|backup[_-]?(?:codes?|shares?)|mpc[_-]?share|totp[_-]?secret|signature|ciphertext|keystore|api[_-]?memo|api[_-]?sign|password|secret|otp|key|sign|memo|pk))",
         r"|(?i:x-mbx-apikey|ok-access-(?:key|passphrase|sign)|x-bapi-(?:api-key|sign)|cb-access-(?:key|passphrase|sign)|kc-api-(?:key|passphrase|sign)|access-(?:key|passphrase|sign)|x-mexc-apikey|x-gemini-(?:apikey|payload|signature)|x-bm-(?:key|sign)|x-phemex-access-token|x-auth(?:-signature)?|x-wallet-auth|poly_(?:api_key|passphrase|signature|builder_api_key|builder_passphrase|builder_signature)|relayer_api_key|api-sign)",
+        r"|(?i:[a-z0-9_.-]*(?:passwd|pwd|token)|[nrt]?(?:proxy-)?authorization)",
         r"|助记词密码|私钥|助记词|种子短语|恢复短语|恢复码|备份份额"
     ))).expect("credential field regex"))
 }
@@ -73,62 +81,9 @@ pub(in crate::redact) fn scan(
             owned = json_string_spans(text);
             &owned
         };
-        // Real JSON fields. Their values can be strings; the textual scan below
-        // also covers JSON/config documents pasted inside a chat string.
-        context(text, set, Some(ss), &mut context_hits);
-        for s in ss {
-            let raw = &text[s.clone()];
-            let mut hits = Vec::new();
-            if !raw.contains('\\') {
-                scan_shapes(raw, set, &mut hits);
-                if set.is_on("crypto-solana-key") {
-                    arrays(raw, None, &mut hits);
-                }
-                for mut h in hits.drain(..) {
-                    h.bytes = s.start + h.bytes.start..s.start + h.bytes.end;
-                    out.push(h);
-                }
-                context(raw, set, None, &mut hits);
-                for mut h in hits {
-                    h.bytes = s.start + h.bytes.start..s.start + h.bytes.end;
-                    context_hits.push(h);
-                }
-            } else {
-                let literal = crate::locate::Literal::new(text, s.clone());
-                let decoded = crate::locate::unescape(raw);
-                // A JSON key may itself use Unicode escapes. Match its decoded
-                // spelling while keeping the value span in the original JSON.
-                if text
-                    .get(s.end + 1..)
-                    .is_some_and(|tail| tail.trim_start().starts_with(':'))
-                    && names()
-                        .captures(&decoded)
-                        .and_then(|c| c.name("name"))
-                        .is_some_and(|m| m.start() == 0 && m.end() == decoded.len())
-                    && let Some(id) = field_id(&decoded).filter(|id| set.is_on(id))
-                    && let Some((r, _, true)) = value(text, s.clone())
-                    && inside(ss, r.clone())
-                    && literal_value(&crate::locate::unescape(&text[r.clone()]))
-                {
-                    context_hits.push(builtin_hit(id, r));
-                }
-                scan_shapes(&decoded, set, &mut hits);
-                if set.is_on("crypto-solana-key") {
-                    arrays(&decoded, None, &mut hits);
-                }
-                for mut h in hits.drain(..) {
-                    h.bytes = literal.raw_at(h.bytes.start)..literal.raw_at(h.bytes.end);
-                    out.push(h);
-                }
-                context(&decoded, set, None, &mut hits);
-                for mut h in hits {
-                    h.bytes = literal.raw_at(h.bytes.start)..literal.raw_at(h.bytes.end);
-                    context_hits.push(h);
-                }
-            }
-        }
+        scan_json(text, set, ss, false, out, &mut context_hits);
     } else {
-        scan_shapes(text, set, out);
+        scan_shapes(text, None, set, out);
         if set.is_on("crypto-solana-key") {
             arrays(text, None, out);
         }
@@ -163,7 +118,127 @@ pub(in crate::redact) fn scan(
     }
 }
 
-fn scan_shapes(text: &str, set: &RuleSet, out: &mut Vec<Hit>) {
+// A tool call can contain a second JSON document in its arguments string.
+// Parse just this extra level, so its quotes, numbers and structural delimiters
+// are never treated as part of a command. Keep offsets in the original body.
+fn scan_json(
+    text: &str,
+    set: &RuleSet,
+    ss: &[Range<usize>],
+    nested: bool,
+    out: &mut Vec<Hit>,
+    context_hits: &mut Vec<Hit>,
+) {
+    // Real JSON fields. Their values can be strings; the textual scan below
+    // also covers JSON/config documents pasted inside a chat string.
+    context(text, set, Some(ss), context_hits);
+    for s in ss {
+        let raw = &text[s.clone()];
+        let outer = Some((&text[..s.start], &text[s.end..]));
+        let mut hits = Vec::new();
+        if !raw.contains('\\') {
+            scan_shapes(raw, outer, set, &mut hits);
+            if set.is_on("crypto-solana-key") {
+                arrays(raw, None, &mut hits);
+            }
+            for mut h in hits.drain(..) {
+                h.bytes = s.start + h.bytes.start..s.start + h.bytes.end;
+                out.push(h);
+            }
+            context(raw, set, None, &mut hits);
+            for mut h in hits {
+                h.bytes = s.start + h.bytes.start..s.start + h.bytes.end;
+                context_hits.push(h);
+            }
+        } else {
+            let literal = crate::locate::Literal::new(text, s.clone());
+            let decoded = crate::locate::unescape(raw);
+            if !nested
+                && decoded.trim_start().starts_with(['{', '['])
+                && text[..s.start - 1]
+                    .trim_end()
+                    .strip_suffix(':')
+                    .is_some_and(|prefix| prefix.trim_end().ends_with("\"arguments\""))
+                && serde_json::from_str::<serde::de::IgnoredAny>(&decoded).is_ok()
+            {
+                let mut fields = Vec::new();
+                scan_json(
+                    &decoded,
+                    set,
+                    &json_string_spans(&decoded),
+                    true,
+                    &mut hits,
+                    &mut fields,
+                );
+                for (source, destination) in [(hits, &mut *out), (fields, &mut *context_hits)] {
+                    for mut hit in source {
+                        hit.bytes = literal.raw_at(hit.bytes.start)..literal.raw_at(hit.bytes.end);
+                        destination.push(hit);
+                    }
+                }
+                continue;
+            }
+            // A JSON key may itself use Unicode escapes. Match its decoded
+            // spelling while keeping the value span in the original JSON.
+            if text
+                .get(s.end + 1..)
+                .is_some_and(|tail| tail.trim_start().starts_with(':'))
+                && names()
+                    .captures(&decoded)
+                    .and_then(|c| c.name("name"))
+                    .is_some_and(|m| m.start() == 0 && m.end() == decoded.len())
+                && let Some(id) = field_rule(&decoded).filter(|id| set.is_on(id))
+                && let Some((r, _, true)) = value(text, s.clone(), true)
+                && inside(ss, r.clone())
+                && acceptable(id, &decoded, &crate::locate::unescape(&text[r.clone()]))
+            {
+                context_hits.push(builtin_hit(id, r));
+            }
+            scan_shapes(&decoded, outer, set, &mut hits);
+            if set.is_on("crypto-solana-key") {
+                arrays(&decoded, None, &mut hits);
+            }
+            for mut h in hits.drain(..) {
+                h.bytes = literal.raw_at(h.bytes.start)..literal.raw_at(h.bytes.end);
+                out.push(h);
+            }
+            context(&decoded, set, None, &mut hits);
+            embedded_commands(&decoded, set, &mut hits);
+            for mut h in hits {
+                h.bytes = literal.raw_at(h.bytes.start)..literal.raw_at(h.bytes.end);
+                context_hits.push(h);
+            }
+        }
+    }
+}
+
+/// JSON pasted as text (including tool output) may itself contain commands.
+fn embedded_commands(text: &str, set: &RuleSet, out: &mut Vec<Hit>) {
+    if !text.trim_start().starts_with(['{', '['])
+        || !text.contains('\\')
+        || serde_json::from_str::<serde::de::IgnoredAny>(text).is_err()
+    {
+        return;
+    }
+    for span in json_string_spans(text) {
+        let raw = &text[span.clone()];
+        if !raw.contains('\\') {
+            continue;
+        }
+        let decoded = crate::locate::unescape(raw);
+        let mut inner = Vec::new();
+        context(&decoded, set, None, &mut inner);
+        if !inner.is_empty() {
+            let literal = crate::locate::Literal::new(text, span);
+            for mut h in inner {
+                h.bytes = literal.raw_at(h.bytes.start)..literal.raw_at(h.bytes.end);
+                out.push(h);
+            }
+        }
+    }
+}
+
+fn scan_shapes(text: &str, outer: Option<(&str, &str)>, set: &RuleSet, out: &mut Vec<Hit>) {
     if !IDS[..7].iter().any(|id| set.is_on(id)) {
         return;
     }
@@ -188,14 +263,25 @@ fn scan_shapes(text: &str, set: &RuleSet, out: &mut Vec<Hit>) {
             "crypto-stellar-key"
         } else if set.is_on("crypto-xrp-seed") && xrp_seed(t) {
             "crypto-xrp-seed"
-        } else if set.is_on("crypto-address") && address(t) {
+        } else if set.is_on("crypto-address") && address(t, &text[..m.start()], &text[m.end()..]) {
             "crypto-address"
         } else {
             continue;
         };
-        if set.is_on(id) {
-            out.push(builtin_hit(id, m.range()));
+        if !set.is_on(id) {
+            continue;
         }
+        if matches!(id, "uuid" | "crypto-hex-key") {
+            // Only an entire scalar can inherit its enclosing JSON key. Inner
+            // documents, log lines and source code supply their own context.
+            let (before, after) = outer
+                .filter(|_| t.len() == text.len())
+                .unwrap_or((&text[..m.start()], &text[m.end()..]));
+            if identifiers::engineering_value(t, before, after) {
+                continue;
+            }
+        }
+        out.push(builtin_hit(id, m.range()));
     }
 }
 
@@ -327,7 +413,7 @@ fn xrp_seed(t: &str) -> bool {
             (v.len() == 17 && v[0] == 0x21) || (v.len() == 19 && v[..3] == [0x01, 0xe1, 0x4b])
         })
 }
-fn address(t: &str) -> bool {
+fn address(t: &str, before: &str, after: &str) -> bool {
     if t.len() == 42
         && (t.starts_with("0x") || t.starts_with("0X"))
         && t.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit)
@@ -379,7 +465,37 @@ fn address(t: &str) -> bool {
     }
     // Solana/Sui legacy 32-byte public keys have no checksum. This is an
     // intentionally broad privacy shape, not a verified account or private key.
-    (32..=44).contains(&t.len()) && base58(t.as_bytes()).is_some_and(|v| v.len() == 32)
+    (32..=44).contains(&t.len())
+        && base58(t.as_bytes()).is_some_and(|v| v.len() == 32)
+        && !function_name(t, before, after)
+}
+
+fn function_name(name: &str, before: &str, after: &str) -> bool {
+    let (before, after) = super::syntax::window(before, after);
+    let head = before.trim_end();
+    if name.starts_with("Test")
+        && ["=== RUN", "--- PASS:", "--- FAIL:", "--- SKIP:"]
+            .iter()
+            .any(|marker| head.ends_with(marker))
+    {
+        return true;
+    }
+    let Some(args) = after.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    // A call statement, including calls in escaped diffs. Do not exempt a
+    // bare address followed by an arbitrary parenthesized note.
+    if args.trim_start().starts_with(");")
+        && (before.trim().is_empty()
+            || before.ends_with(char::is_whitespace)
+            || head.ends_with(['.', ';', '{', '}', '"', '\'']))
+    {
+        return true;
+    }
+    matches!(
+        super::syntax::last_word(head),
+        "func" | "fn" | "function" | "def"
+    )
 }
 
 fn normalized(t: &str) -> String {
@@ -422,7 +538,6 @@ fn field_id(name: &str) -> Option<&'static str> {
         "seed",
         "seedhex",
         "seedbytes",
-        "pk",
         "walletsecret",
         "keysecret",
         "passphrase",
@@ -442,6 +557,9 @@ fn field_id(name: &str) -> Option<&'static str> {
     ]
     .iter()
     .any(|s| leaf.ends_with(s))
+        // Preserve even all-lowercase wallet aliases. Only an actual file
+        // extension, not the suffix of a variable, identifies an Android APK.
+        || (leaf.ends_with("pk") && !n.ends_with(".apk"))
         || matches!(
             leaf,
             "pk" | "seed"
@@ -493,47 +611,117 @@ fn field_id(name: &str) -> Option<&'static str> {
     None
 }
 
+fn field_rule(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "authorization" | "proxy-authorization") {
+        return Some("auth-header-credential");
+    }
+    if !matches!(lower.as_str(), "x-phemex-access-token")
+        && ["token", "passwd", "pwd"]
+            .iter()
+            .any(|s| lower.ends_with(s))
+    {
+        return super::assign::name_ends_right(name).then_some("config-assignment");
+    }
+    field_id(name).or_else(|| super::assign::name_ends_right(name).then_some("config-assignment"))
+}
+
+fn acceptable(id: &str, name: &str, v: &str) -> bool {
+    literal_value(v)
+        && match id {
+            "config-assignment" => !v.contains(['\r', '\n']) && super::assign::credential(name, v),
+            "auth-header-credential" => super::credible(v, 12),
+            _ => true,
+        }
+}
+
 fn context(text: &str, set: &RuleSet, strings: Option<&[Range<usize>]>, out: &mut Vec<Hit>) {
-    if !IDS[7..10].iter().any(|id| set.is_on(id)) {
+    if !IDS[7..10].iter().any(|id| set.is_on(id)) && !extra_fields(set) {
         if set.is_on("crypto-rpc-key") {
             rpc(text, strings, out);
         }
         return;
     }
     let b = text.as_bytes();
+    let record_labels = records::scan(text, set, strings, out);
+    let mut labels = super::syntax::translation_tables(text).peekable();
     let mut seen = 0;
     for cap in names().captures_iter(text) {
         let m = cap.name("name").expect("field capture");
         if m.start() < seen || !boundary(b, m.start(), m.end()) {
             continue;
         }
-        let Some(id) = field_id(m.as_str()).filter(|id| set.is_on(id)) else {
+        // A literal JSON escape can be joined to the field name in a
+        // command fragment, even after decoding its enclosing document.
+        let escaped = text[..m.start()].ends_with('\\') && m.as_str().starts_with(['n', 'r', 't']);
+        let name = m.start() + usize::from(escaped)..m.end();
+        let field = &text[name.clone()];
+        let Some(id) = field_rule(field).filter(|id| set.is_on(id)) else {
             continue;
         };
-        if m.start() > 0 && b[m.start() - 1] == b'$' {
+        if name.start > 0 && b[name.start - 1] == b'$' {
+            continue;
+        }
+        // Direct Authorization headers are handled by place::header, which
+        // also preserves the scheme and validates the token alphabet.
+        if id == "auth-header-credential" {
+            if escaped && strings.is_none() {
+                super::place::header(text, name.start, name.end, out);
+            }
             continue;
         }
         if let Some(ss) = strings {
-            let k = ss.partition_point(|s| s.start <= m.start());
+            let k = ss.partition_point(|s| s.start <= name.start);
             if k == 0
-                || ss[k - 1].start != m.start()
-                || ss[k - 1].end != m.end()
-                || b.get(m.end()) != Some(&b'"')
+                || ss[k - 1].start != name.start
+                || ss[k - 1].end != name.end
+                || b.get(name.end) != Some(&b'"')
                 || !text
-                    .get(m.end() + 1..)
-                    .is_some_and(|tail| tail.trim_start().starts_with(':'))
+                    .get(name.end + 1..)
+                    .is_some_and(|tail| tail.trim_start().starts_with([':', ',']))
             {
                 continue;
             }
+        } else if super::syntax::declaration(super::syntax::window(&text[..name.start], "").0)
+            && let Some(branches) = conditional(&text[name.end..])
+        {
+            for span in branches.into_iter().flatten() {
+                let r = name.end + span.start..name.end + span.end;
+                if acceptable(id, field, &text[r.clone()]) {
+                    out.push(builtin_hit(id, r));
+                }
+            }
+            continue;
         }
-        let Some((mut r, end, quoted)) = value(text, m.range()) else {
+        let config = id == "config-assignment";
+        let Some((mut r, end, quoted)) = value(text, name.clone(), config) else {
+            if config && escaped && strings.is_none() {
+                seen = super::assign::after_name(text, name, out, &mut 0, false);
+            }
             continue;
         };
+        if quoted && record_labels.binary_search(&r.start).is_ok() {
+            continue;
+        }
+        if !quoted && super::syntax::expression(field, &text[r.clone()], &text[r.end..]) {
+            continue;
+        }
+        if quoted && method_signature(text, name.clone(), r.clone(), end) {
+            continue;
+        }
+        while labels.peek().is_some_and(|range| range.end <= name.start) {
+            labels.next();
+        }
+        let translation = strings.is_none()
+            && labels
+                .peek()
+                .is_some_and(|range| range.contains(&name.start));
+        if super::syntax::metadata(text, name.clone(), r.clone(), end, quoted, translation) {
+            continue;
+        }
         // Bitstamp's X-Auth value has a scheme followed by the API key.
-        if normalized(m.as_str()) == "xauth"
-            && !quoted
-            && text[r.clone()].eq_ignore_ascii_case("BITSTAMP")
-        {
+        let n = normalized(field);
+        if n == "xauth" && !quoted && text[r.clone()].eq_ignore_ascii_case("BITSTAMP") {
             let from = b[r.end..]
                 .iter()
                 .position(|c| !c.is_ascii_whitespace())
@@ -549,7 +737,6 @@ fn context(text: &str, set: &RuleSet, strings: Option<&[Range<usize>]>, out: &mu
         // Plain recovery phrases commonly appear without quotes. Stop at code
         // delimiters and escaped newlines too: a type declaration inside a
         // nested tool result must not consume the rest of that result.
-        let n = normalized(m.as_str());
         if !quoted
             && !text[r.clone()].starts_with(['[', '{'])
             && (n.ends_with("mnemonic")
@@ -576,11 +763,24 @@ fn context(text: &str, set: &RuleSet, strings: Option<&[Range<usize>]>, out: &mu
         {
             continue;
         }
+        // A small integer beside the generator's state in a serialized
+        // training checkpoint is a random seed. Keep standalone seeds,
+        // quoted secrets, byte arrays and explicit wallet fields protected.
+        if !quoted
+            && matches!(n.as_str(), "seed" | "randomseed" | "rngseed")
+            && text[r.clone()].parse::<u32>().is_ok()
+            && (n != "seed"
+                || super::syntax::numeric_seed_default(&text[..name.start])
+                || next_field(&text[end..], "state").is_some_and(|v| v.starts_with('{')))
+        {
+            continue;
+        }
         seen = end.max(r.end);
-        let header = m.as_str().contains('-')
-            || m.as_str().starts_with("POLY_")
-            || m.as_str().starts_with("RELAYER_");
-        if literal_value(&text[r.clone()]) && (quoted || header || bare_literal(&text[r.clone()])) {
+        let header =
+            field.contains('-') || field.starts_with("POLY_") || field.starts_with("RELAYER_");
+        if acceptable(id, field, &text[r.clone()])
+            && (quoted || header || bare_literal(&text[r.clone()]))
+        {
             out.push(builtin_hit(id, r));
         }
     }
@@ -589,10 +789,31 @@ fn context(text: &str, set: &RuleSet, strings: Option<&[Range<usize>]>, out: &mu
     }
 }
 
+/// An initializer with a simple conditional can contain two different literal
+/// secrets. Leave the condition and any variable references untouched.
+fn conditional(rhs: &str) -> Option<[Option<Range<usize>>; 2]> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"^\s*(?::[\w.:<> ]+)?=\s*[\w.!]+\s*",
+            r#"(?:\?\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[\w.]+)\s*:\s*|(?:\|\||\?\?)\s*)"#,
+            r#"("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[\w.]+)"#,
+        ))
+        .expect("conditional initializer")
+    });
+    let cap = re.captures(rhs)?;
+    Some([1, 2].map(|n| {
+        let m = cap.get(n)?;
+        m.as_str()
+            .starts_with(['"', '\''])
+            .then(|| m.start() + 1..m.end() - 1)
+    }))
+}
+
 /// A literal following a field/header name. Quoted values may contain spaces,
 /// Unicode and escaped characters. Arrays/objects are allowed only when the
 /// caller proves the entire span is inside a JSON string (text pasted into chat).
-fn value(text: &str, name: Range<usize>) -> Option<(Range<usize>, usize, bool)> {
+fn value(text: &str, name: Range<usize>, quoted_only: bool) -> Option<(Range<usize>, usize, bool)> {
     let b = text.as_bytes();
     let mut i = name.end;
     let quoted_name = name.start.checked_sub(1).is_some_and(|before| {
@@ -604,18 +825,51 @@ fn value(text: &str, name: Range<usize>) -> Option<(Range<usize>, usize, bool)> 
     while b.get(i).is_some_and(u8::is_ascii_whitespace) {
         i += 1;
     }
-    if b.get(i) == Some(&b']') {
+    let indexed = b.get(i) == Some(&b']');
+    if indexed {
         i += 1;
     }
     while b.get(i).is_some_and(u8::is_ascii_whitespace) {
         i += 1;
     }
+    let comma = b.get(i) == Some(&b',');
+    let (before, _) = super::syntax::window(&text[..name.start], "");
+    // The final backtick of an inline example such as <code>key:</code>
+    // closes the example. Never read across the next paragraph for a value.
+    if b.get(i + 1) == Some(&b'\x60')
+        && b.get(name.end) != Some(&b'\x60')
+        && before
+            .rsplit_once('\x60')
+            .is_some_and(|(_, prefix)| prefix.trim_matches(['-', ' ', '?', '\'', '"']).is_empty())
+    {
+        return None;
+    }
+    if b.get(name.end) == Some(&b'\x60')
+        && super::syntax::documentation(&text[name.clone()], before, &text[i..], indexed)
+    {
+        return None;
+    }
     match b.get(i) {
         _ if text[i..].starts_with('：') => i += "：".len(),
+        Some(b':') if b.get(i + 1) == Some(&b':') => return None,
+        Some(b':') if b.get(i + 1) == Some(&b'=') => i += 2,
+        Some(b':') if before.ends_with("\x24{") && b.get(i + 1) == Some(&b'?') => return None,
+        Some(b':') if super::syntax::declaration(before) => {
+            // Skip the type, but still inspect an initializer on the same line.
+            let (_, after) = super::syntax::bounded("", &text[i + 1..], 512);
+            let ty = after.get(..after.find(['=', ';', '\n', '\r'])?)?;
+            if !after[ty.len()..].starts_with('=') || ty.contains(['"', '\'', '{', '}']) {
+                return None;
+            }
+            i += ty.len() + 2;
+        }
+        Some(b':') if indexed || super::syntax::condition(before) => {
+            return None;
+        }
         Some(b':' | b'=') => i += 1,
         // Header setters and tuples use a quoted name, followed by a comma.
         // A variable in print(key, "label") is not a credential assignment.
-        Some(b',') if quoted_name => i += 1,
+        Some(b',') if quoted_name && !indexed => i += 1,
         _ => return None,
     }
     if matches!(b.get(i), Some(b'=' | b'~' | b'>')) {
@@ -623,6 +877,17 @@ fn value(text: &str, name: Range<usize>) -> Option<(Range<usize>, usize, bool)> 
     }
     while b.get(i).is_some_and(u8::is_ascii_whitespace) {
         i += 1;
+    }
+    // The quote following "Passphrase: " in a prompt closes the prompt.
+    // It does not open a password stretching to the next string literal.
+    if !quoted_name
+        && before.ends_with(['"', '\'', '\x60'])
+        && b.get(i) == before.as_bytes().last()
+        && text[i + 1..]
+            .trim_start()
+            .starts_with([')', ',', ';', ']', '}'])
+    {
+        return None;
     }
     if matches!(b.get(i), Some(b'|' | b'>')) {
         return yaml_block(text, i).map(|r| {
@@ -633,6 +898,18 @@ fn value(text: &str, name: Range<usize>) -> Option<(Range<usize>, usize, bool)> 
     let start;
     let end;
     let quoted = matches!(b.get(i), Some(b'"' | b'\'' | b'`'));
+    // Bare config assignments already use assign::after_name, including its
+    // linear-time .env and URL handling. Never rescan a repeated token= chain.
+    if quoted_only
+        && !quoted
+        && !before
+            .trim_end_matches(['\'', '"'])
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|s| matches!(s, "-H" | "--header"))
+    {
+        return None;
+    }
     if let Some(&q @ (b'"' | b'\'' | b'`')) = b.get(i) {
         start = i + 1;
         i = start;
@@ -672,11 +949,53 @@ fn value(text: &str, name: Range<usize>) -> Option<(Range<usize>, usize, bool)> 
     while b.get(after).is_some_and(|c| matches!(c, b' ' | b'\t')) {
         after += 1;
     }
+    if comma && !super::syntax::credential_pair(&text[..name.start], &text[name], &text[i..]) {
+        return None;
+    }
+    if quoted && b.get(after) == Some(&b'+') && super::credible(&text[start..end], 8) {
+        return Some((start..end, i, true));
+    }
     // Concatenations, calls, templates, property expressions are code.
-    if b.get(after).is_some_and(|c| b"+%([.$".contains(c)) {
+    if b.get(after).is_some_and(|c| b"+%([.$".contains(c))
+        || (text[start..end].starts_with('[') && text[i..].trim_start().starts_with('.'))
+    {
         return None;
     }
     Some((start..end, i, quoted))
+}
+
+pub(super) fn next_field<'a>(after: &'a str, expected: &str) -> Option<&'a str> {
+    Some(
+        after
+            .trim_start()
+            .strip_prefix(',')?
+            .trim_start()
+            .trim_start_matches(['"', '\'', '\\'])
+            .strip_prefix(expected)?
+            .trim_start_matches(['"', '\'', '\\'])
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start(),
+    )
+}
+
+fn method_signature(text: &str, name: Range<usize>, value: Range<usize>, end: usize) -> bool {
+    let field = &text[name.clone()];
+    if !field.eq_ignore_ascii_case("signature") && !field.eq_ignore_ascii_case("TypeSignature") {
+        return false;
+    }
+    let v = &text[value];
+    let (before, after) = super::syntax::window(&text[..name.start], &text[end..]);
+    let record = before.rsplit(['{', '}']).next().unwrap_or("");
+    if field.eq_ignore_ascii_case("TypeSignature") {
+        return record.contains("Signature") && (record.contains("$$") || record.contains(')'));
+    }
+    // A signature in an authentication header can contain punctuation too.
+    // Require a typed function declaration or accompanying method metadata.
+    let has_type = next_field(after, "TypeSignature").is_some();
+    v.split_once('(').is_some_and(|(head, args)| {
+        args.contains(')') && (head.split_whitespace().count() >= 2 || has_type)
+    }) || (record.contains("$$") && has_type)
 }
 
 /// Preserve the first content line's indentation so a pasted YAML block remains
@@ -736,7 +1055,13 @@ fn placeholder(v: &str) -> bool {
 
 fn literal_value(v: &str) -> bool {
     let v = v.trim();
-    if v.is_empty() || placeholder(v) {
+    if v.is_empty()
+        || placeholder(v)
+        || matches!(
+            v,
+            "…" | "tw-…" | "sk-…" | "tw-your-api-key-here" | "skip_thought_signature_validator"
+        )
+    {
         return false;
     }
     if v.starts_with('$')
