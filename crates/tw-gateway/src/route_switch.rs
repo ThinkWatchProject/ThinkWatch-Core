@@ -261,6 +261,8 @@ impl Kind {
 
 pub(crate) struct Required {
     pub kind: Kind,
+    // Only top-level Responses reasoning can be omitted without losing content.
+    pub portable: bool,
     artifacts: Vec<Fingerprint>,
     unknown: bool,
 }
@@ -284,6 +286,7 @@ impl Required {
             }
             return (!artifacts.is_empty()).then_some(Self {
                 kind: Kind::Reasoning,
+                portable: false,
                 artifacts,
                 unknown: false,
             });
@@ -332,12 +335,25 @@ impl Required {
             (false, Some(Sealed::Reasoning)) => Kind::Reasoning,
             _ => return None,
         };
+        let portable = matches!(kind, Kind::Reasoning)
+            && matches!(
+                crate::seal::responses_history(body),
+                crate::seal::ResponsesHistory::Reasoning(_)
+            );
         Some(Self {
             kind,
+            portable,
             artifacts,
             unknown,
         })
     }
+}
+
+fn reasoning(item: &Value) -> Option<&str> {
+    (item["type"] == "reasoning").then_some(())?;
+    item["encrypted_content"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.starts_with(tw_dialect::ir::CARRIED))
 }
 
 fn anthropic_block(block: &Value, out: &mut Vec<Fingerprint>) {
@@ -552,6 +568,32 @@ impl History {
                 })
                 .or_insert(imported);
         }
+    }
+
+    // Consult the same provenance as the hard history check, separately
+    // for each item: a resumed session can contain notes from many accounts.
+    pub fn foreign_reasoning(
+        &self,
+        body: &Value,
+        key: Fingerprint,
+        account: Fingerprint,
+        omit_unknown: bool,
+    ) -> HashSet<crate::seal::Seal> {
+        let now = crate::server::now_ms();
+        let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        body["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(reasoning)
+            .filter(|s| {
+                entries
+                    .get(&(key, artifact("ciphertext", s)))
+                    .filter(|o| now.saturating_sub(o.at) < KEEP_MS)
+                    .map_or(omit_unknown, |o| o.account != Some(account))
+            })
+            .map(crate::seal::seal)
+            .collect()
     }
 
     pub fn check(

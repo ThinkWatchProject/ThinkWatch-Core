@@ -105,6 +105,83 @@ impl Refused {
     }
 }
 
+/// Which parts of a Responses request are bound to its original account.
+/// Stored references and encrypted content must survive intact. Only
+/// standalone reasoning notes with replayable input may be left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResponsesHistory {
+    Independent,
+    Reasoning(Vec<Seal>),
+    Bound,
+}
+
+/// Fingerprints only, suitable for a shared session index. This also
+/// accepts the output array from a completed Responses answer.
+pub fn notes(items: &Value) -> Vec<Seal> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            if !is(item, "reasoning") {
+                return None;
+            }
+            let s = item["encrypted_content"].as_str()?;
+            (!s.is_empty() && !s.starts_with(tw_dialect::ir::CARRIED)).then(|| seal(s))
+        })
+        .collect()
+}
+
+pub fn responses_history(body: &Value) -> ResponsesHistory {
+    use tw_dialect::sealed::Sealed;
+    if ["previous_response_id", "conversation", "prompt"]
+        .iter()
+        .any(|k| !body[k].is_null() && body[k] != "")
+        || body["input"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|v| v["type"] == "item_reference"))
+    {
+        return ResponsesHistory::Bound;
+    }
+    match tw_dialect::sealed::sealed(body) {
+        None => ResponsesHistory::Independent,
+        Some(Sealed::Content) => ResponsesHistory::Bound,
+        Some(Sealed::Reasoning) => {
+            let ids = notes(&body["input"]);
+            let replayable = !ids.is_empty()
+                && body["input"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| item["type"] != "reasoning")
+                        && items
+                            .iter()
+                            .filter(|item| item["type"] == "reasoning")
+                            .all(|item| {
+                                // A nested encrypted field may carry something other than notes.
+                                item.as_object().is_some_and(|fields| {
+                                    fields.iter().all(|(k, v)| {
+                                        k == "encrypted_content" || !has_nested_seal(v)
+                                    })
+                                })
+                            })
+                });
+            if replayable {
+                ResponsesHistory::Reasoning(ids)
+            } else {
+                ResponsesHistory::Bound
+            }
+        }
+    }
+}
+
+fn has_nested_seal(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(k, v)| k == "encrypted_content" || has_nested_seal(v)),
+        Value::Array(values) => values.iter().any(has_nested_seal),
+        _ => false,
+    }
+}
+
 /// 上游这个 400 是在拒绝封存的推理吗。`wire` 是发给它的那一份的格式。认法见
 /// [`tw_dialect::sealed::refused`]
 pub fn refusal(wire: Dialect, body: &[u8]) -> bool {
@@ -136,7 +213,11 @@ pub fn strip(
                 match it
                     .get("encrypted_content")
                     .and_then(Value::as_str)
-                    .filter(|e| !e.is_empty() && is(it, "reasoning"))
+                    .filter(|e| {
+                        !e.is_empty()
+                            && !e.starts_with(tw_dialect::ir::CARRIED)
+                            && is(it, "reasoning")
+                    })
                     .and_then(drop)
                 {
                     Some(seal) => {
@@ -203,7 +284,7 @@ fn is(block: &Value, kind: &str) -> bool {
     block.get("type").and_then(Value::as_str) == Some(kind)
 }
 
-fn seal(s: &str) -> Seal {
+pub(crate) fn seal(s: &str) -> Seal {
     *blake3::hash(s.as_bytes()).as_bytes()
 }
 
@@ -216,6 +297,43 @@ mod tests {
         json!({"model": "gpt-5", "input": items})
             .to_string()
             .into_bytes()
+    }
+
+    #[test]
+    fn portable_reasoning_is_narrow_and_selective() {
+        let note = json!({"type":"reasoning","encrypted_content":"A"});
+        let user = json!({"role":"user","content":"continue"});
+        let mut body = json!({"input":[user, note,
+            {"type":"reasoning","encrypted_content":"B"},
+            {"type":"reasoning","encrypted_content":"tw1.a.keep"}]});
+        assert_eq!(
+            responses_history(&body),
+            ResponsesHistory::Reasoning(vec![seal("A"), seal("B")])
+        );
+        let (clean, removed) = strip(
+            Dialect::Responses,
+            &serde_json::to_vec(&body).unwrap(),
+            Some(&HashSet::from([seal("A")])),
+        )
+        .unwrap();
+        assert_eq!(removed, [seal("A")]);
+        let clean: Value = serde_json::from_slice(&clean).unwrap();
+        assert_eq!(
+            clean["input"],
+            json!([user, body["input"][2], body["input"][3]])
+        );
+        for item in [
+            json!({"type":"item_reference","id":"id"}),
+            json!({"type":"compaction","encrypted_content":"x"}),
+            json!({"type":"function_call_output","output":[{"encrypted_content":"x"}]}),
+        ] {
+            assert_eq!(
+                responses_history(&json!({"input":[user,note,item]})),
+                ResponsesHistory::Bound
+            );
+        }
+        body["previous_response_id"] = json!("resp_a");
+        assert_eq!(responses_history(&body), ResponsesHistory::Bound);
     }
 
     #[test]

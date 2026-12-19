@@ -232,6 +232,7 @@ pub(super) async fn try_upstreams<'a>(
     // One request-schema repair across fields, providers and backoff rounds.
     // OAuth refresh remains separate: it never changes request semantics.
     let mut repair_used = false;
+    let mut retry_without: Option<std::collections::HashSet<crate::seal::Seal>> = None;
     let mut history_trial: Option<(crate::history_memory::Key, crate::history_memory::Policy)> =
         None;
     let mut stream_trial: Option<(crate::stream_mode::Key, bool)> = None;
@@ -829,7 +830,42 @@ pub(super) async fn try_upstreams<'a>(
             .map_or(&started.ledger, |r| &r.ledger);
         let (body, ledger, differs) = super::heavy(&out.body, || {
             // 这一家在这段对话里拒过的别家封存的推理：发之前先去掉（见 `crate::seal`）
-            let unsealed = if strict_history {
+            let unsealed = if wire(req, &out) == Some(tw_dialect::ir::Dialect::Responses) {
+                let mut omit = retry_without.take().unwrap_or_default();
+                if let Some(c) = started.conversation.as_deref()
+                    && let Some(old) = state.seals.of(c, &provider.name)
+                {
+                    omit.extend(old);
+                }
+                if memchr::memmem::find(&out.body, b"encrypted_content").is_some()
+                    && let Ok(value) = serde_json::from_slice(&out.body)
+                    && portable(&value)
+                {
+                    let switched = started
+                        .turn
+                        .as_ref()
+                        .and_then(|c| state.affinity.holder(c, now_ms()))
+                        .is_some_and(|name| name != provider.name);
+                    omit.extend(state.route_history.foreign_reasoning(
+                        &value,
+                        route.key,
+                        rt.routing.account(name).expect("usable provider"),
+                        strict_history || switched,
+                    ));
+                    if omit.is_empty() {
+                        out.body.clone()
+                    } else {
+                        crate::seal::strip(
+                            tw_dialect::ir::Dialect::Responses,
+                            &out.body,
+                            Some(&omit),
+                        )
+                        .map_or_else(|| out.body.clone(), |(body, _)| Bytes::from(body))
+                    }
+                } else {
+                    out.body.clone()
+                }
+            } else if strict_history {
                 out.body.clone()
             } else {
                 unseal_upfront(state, req, started, provider, &out)
@@ -1011,7 +1047,9 @@ pub(super) async fn try_upstreams<'a>(
                             conversation: started.conversation.as_deref(),
                             tap: &tap,
                         };
-                        if strict_history {
+                        if strict_history
+                            && wire(req, &out) != Some(tw_dialect::ir::Dialect::Responses)
+                        {
                             Ok(r)
                         } else {
                             resend_unsealed(state, req, provider, http, resend, r, &mut repair_used)
@@ -1450,7 +1488,14 @@ pub(super) async fn try_upstreams<'a>(
                 // 客户端要整包 JSON、但上游走 SSE（例如 ChatGPT 账号强制流式后聚合）：客户端本来就要等
                 // 聚合完成，压着流开头等首个内容不会让它晚收响应，还能在最后一家流内过载时退避重试
                 let collected = matches!(&reading.decoded, Some(Ok(d)) if !d.request.stream);
+                let repairable = !repair_used
+                    && wire(req, &out) == Some(tw_dialect::ir::Dialect::Responses)
+                    && memchr::memmem::find(&body, b"encrypted_content").is_some()
+                    && serde_json::from_slice(&body).is_ok_and(|v| portable(&v));
                 let held = hold.as_ref().is_some_and(|h| {
+                    if repairable && matches!(h, Hold::Stream(..)) {
+                        return true;
+                    }
                     history_key.as_ref().is_some_and(|k| {
                         history_trial.as_ref().is_some_and(|(trial, _)| trial == k)
                     }) || stream_trial_applied
@@ -1464,6 +1509,7 @@ pub(super) async fn try_upstreams<'a>(
                 // 这一家答上了：响应头是 2xx、不压开头的，或者压着开头等到了内容。推理强度改了一档
                 // 重发的，这时才记下这个模型不认原来那一档（见 `crate::effort_memory`）
                 let mut answered = false;
+                let sent_body = &body;
                 let r = match hold.filter(|_| held) {
                     None => {
                         // 不压开头：响应头就是它的答复，这一家没在限流（探路的过了，连续限流的次数
@@ -1583,6 +1629,36 @@ pub(super) async fn try_upstreams<'a>(
                                 transient,
                                 response,
                             }) => {
+                                // The opening is still held. Never replay a tool
+                                // call or text already delivered to the client.
+                                if repairable
+                                    && crate::seal::refusal(
+                                        tw_dialect::ir::Dialect::Responses,
+                                        &body,
+                                    )
+                                    && let Some((_, removed)) = crate::seal::strip(
+                                        tw_dialect::ir::Dialect::Responses,
+                                        sent_body,
+                                        None,
+                                    )
+                                {
+                                    if let Some(c) = started.conversation.as_deref() {
+                                        state.seals.note(c, name, &removed, now_ms());
+                                    }
+                                    retry_without = Some(removed.into_iter().collect());
+                                    repair_used = true;
+                                    tap.said(&body);
+                                    chain.push(hop(
+                                        name,
+                                        model.clone(),
+                                        tw_api::AttemptOutcome::Status,
+                                        status,
+                                        hop_started,
+                                    ));
+                                    effort_hold = Some((name, slot, probe.take()));
+                                    queue.push_front(name);
+                                    continue;
+                                }
                                 let verdict =
                                     crate::failure::classify(status, &headers, &body, now_ms());
                                 if stream_trial_applied
@@ -3000,6 +3076,13 @@ fn wire(req: &Inbound, out: &Outbound) -> Option<tw_dialect::ir::Dialect> {
     out.target.or(req.api.map(|a| a.dialect()))
 }
 
+fn portable(body: &serde_json::Value) -> bool {
+    matches!(
+        crate::seal::responses_history(body),
+        crate::seal::ResponsesHistory::Reasoning(_)
+    )
+}
+
 /// 这一跳要发的请求体，去掉这一家在这段对话里拒过的封存（见 [`crate::seal`]）。
 /// 没拒过的原样发
 fn unseal_upfront(
@@ -3118,6 +3201,11 @@ async fn resend_unsealed(
         return Ok(r);
     };
     if *repair_used || r.status() != 400 {
+        return Ok(r);
+    }
+    if wire == tw_dialect::ir::Dialect::Responses
+        && !serde_json::from_slice(resend.body).is_ok_and(|v| portable(&v))
+    {
         return Ok(r);
     }
     let Some((stripped, removed)) = crate::seal::strip(wire, resend.body, None) else {

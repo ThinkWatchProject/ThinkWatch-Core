@@ -369,6 +369,10 @@ impl Naming {
         else {
             return Ok(());
         };
+        if required.portable {
+            // The final serialized frame is filtered after plugins, before send.
+            return Ok(());
+        }
         let strict = state.route_history.strict(&self.route)
             || crate::route_switch::manual(&self.engine, self.decision.via_group.as_deref());
         state
@@ -1572,7 +1576,7 @@ async fn admitted(
             return Step::End(End::Cut(why));
         }
     };
-    let text = match request(state, p, turn.id, next).await {
+    let mut text = match request(state, p, turn.id, next).await {
         Ok(text) => text,
         Err(Refusal::Cut(why)) => {
             turn.unsent(Vec::new(), tw_api::FailureSource::Denied, why.clone());
@@ -1594,7 +1598,30 @@ async fn admitted(
             p.reconnect = true;
             Err(GatewayError::route_changed())
         } else {
-            serde_json::from_str(&text).map_or(Ok(()), |frame| naming.check_history(state, &frame))
+            serde_json::from_str(&text).map_or(Ok(()), |frame| {
+                naming.check_history(state, &frame)?;
+                let dialect = tw_dialect::ir::Dialect::Responses;
+                if crate::route_switch::Required::read(dialect, &frame).is_some_and(|r| r.portable)
+                {
+                    let strict = state.route_history.strict(&naming.route)
+                        || crate::route_switch::manual(
+                            &naming.engine,
+                            naming.decision.via_group.as_deref(),
+                        );
+                    let foreign = state.route_history.foreign_reasoning(
+                        &frame,
+                        naming.route.key,
+                        naming.account,
+                        strict,
+                    );
+                    if let Some((bytes, _)) =
+                        crate::seal::strip(dialect, text.as_bytes(), Some(&foreign))
+                    {
+                        text = String::from_utf8(bytes).expect("serialized JSON");
+                    }
+                }
+                Ok(())
+            })
         };
         if let Err(err) = problem {
             turn.unsent(Vec::new(), err.source.into(), err.detail.clone());
