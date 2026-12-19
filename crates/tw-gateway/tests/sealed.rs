@@ -235,7 +235,7 @@ async fn cutover_refuses_nonportable_history_before_dispatch() {
 
     state.reload(cfg(&[("甲", &a), ("乙", &b)], "乙")).unwrap();
     for (request, code) in [
-        (body(2, "甲", false), "gw.route.history.reasoning"),
+
         (body(2, "甲", true), "gw.route.history.content"),
         (r#"{"model":"gpt-5","previous_response_id":"resp_甲","input":"continue","stream":true}"#.into(),
          "gw.route.history.stored"),
@@ -252,11 +252,12 @@ async fn cutover_refuses_nonportable_history_before_dispatch() {
     assert_eq!(a.hits.load(Ordering::SeqCst), 1);
     assert_eq!(b.hits.load(Ordering::SeqCst), 0);
 
-    let replayable = body(2, "甲", false).replace(
-        r#",{"type":"reasoning","id":"rs_0","summary":[],"encrypted_content":"gAAAA-甲"}"#,
-        "",
+    let o = ask(gw, &mut rx, body(2, "甲", false)).await;
+    assert_eq!(
+        b.hits.load(Ordering::SeqCst),
+        1,
+        "do not send A's reasoning to B first"
     );
-    let o = ask(gw, &mut rx, replayable).await;
     assert_eq!(served_by(&o), [("乙", AttemptOutcome::Served)]);
 }
 
@@ -328,6 +329,22 @@ async fn sealed_reasoning_alone_prefers_its_account_and_can_still_fail_over() {
     let o = ask(gw, &mut rx, body(4, &holder, false)).await;
     assert_eq!(o.status, 200, "{:?}", o.failed);
     assert_eq!(o.attempts.last().unwrap().provider, other);
+    let spare = if other == "甲" { &a } else { &b };
+    assert_eq!(spare.hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn unknown_reasoning_can_recover_from_an_opening_error_once() {
+    let b = account("乙", true).await;
+    let state = tw_gateway::AppState::new(cfg(&[("乙", &b)], "乙")).unwrap();
+    let (gw, mut rx) = serve(state).await;
+    for turn in 2..=3 {
+        let request =
+            body(turn, "甲", false).replace(r#""store":false"#, r#""store":false,"stream":true"#);
+        let answer = ask(gw, &mut rx, request).await;
+        assert!(answer.failed.is_none(), "{}", answer.reply);
+        assert_eq!(b.hits.load(Ordering::SeqCst), turn);
+    }
 }
 
 #[tokio::test]
@@ -422,7 +439,7 @@ async fn a_default_change_preserves_explicit_assignment_for_the_same_route() {
     state.reload(config.clone()).unwrap();
     assert_eq!(
         send("tw-k", body(2, "甲", false)).await.unwrap().status(),
-        409
+        200
     );
     assert_eq!(
         send("tw-pinned", body(2, "甲", false))
@@ -438,7 +455,7 @@ async fn a_default_change_preserves_explicit_assignment_for_the_same_route() {
         send("tw-k", body(2, "甲", false)).await.unwrap().status(),
         200
     );
-    assert_eq!(b.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -501,13 +518,10 @@ async fn hosted_responses_socket_uses_the_current_route_on_each_turn() {
         .unwrap()
         .unwrap();
     let value: serde_json::Value = serde_json::from_str(&result.into_text().unwrap()).unwrap();
-    assert_eq!(value["type"], "response.failed");
-    assert_eq!(
-        value["response"]["error"]["code"],
-        "gw.route.history.reasoning"
-    );
+    // The hosted socket expanded the previous response to replayable input.
+    assert_eq!(value["type"], "response.completed", "{value}");
     assert_eq!(a.hits.load(Ordering::SeqCst), 1);
-    assert_eq!(b.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
 
     socket.send(create(body(1, "乙", false))).await.unwrap();
     let result = tokio::time::timeout(Duration::from_secs(5), socket.next())
@@ -533,9 +547,8 @@ async fn a_restart_after_cutover_keeps_the_current_route_and_history_proof() {
     after.set_config_dir(dir.path().into());
     let (gw, mut rx) = serve(after.clone()).await;
     let o = ask(gw, &mut rx, body(2, "甲", false)).await;
-    assert_eq!(o.status, 409);
-    assert!(o.no_retry);
-    assert_eq!(b.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(o.status, 200);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
     after.reload(config("甲")).unwrap();
     assert_eq!(ask(gw, &mut rx, body(2, "甲", false)).await.status, 200);
 }

@@ -942,7 +942,12 @@ fn route(
     // operator changes the route, proof comes from the actual response items.
     let sealed = reading
         .sealed
-        .filter(|_| !strict_history)
+        .filter(|kind| {
+            !strict_history
+                || (matches!(kind, tw_dialect::sealed::Sealed::Reasoning)
+                    && required.is_some_and(|r| r.portable)
+                    && !crate::route_switch::manual(&rt.engine, decision.via_group.as_deref()))
+        })
         .zip(conv)
         .and_then(|(kind, c)| Some((kind, state.affinity.holder(c, now)?)));
     if let Some((tw_dialect::sealed::Sealed::Content, holder)) = &sealed {
@@ -1001,7 +1006,7 @@ fn route(
         conv,
         now,
     );
-    if let Some(required) = required.filter(|_| strict_history) {
+    if let Some(required) = required.filter(|r| strict_history && !r.portable) {
         // Use the same health filtering as dispatch before deciding which
         // account must be able to read this request.
         let (alive, _) = state.health.filter(&decision.candidates);
