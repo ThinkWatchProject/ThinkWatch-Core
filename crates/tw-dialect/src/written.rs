@@ -82,14 +82,23 @@ pub fn spots(shape: Shape, body: &Value) -> Vec<Spot> {
     c.out
 }
 
-/// 原文里每个正文字符串引号之间的那一段，按先后。不是 JSON 的是 `None`。
+/// 原文里每个正文字符串引号之间的那一段，按原文出现先后。不是 JSON 的是 `None`。
 ///
 /// 字符串里原样写着控制字符（换行、制表符）的请求体也认：有的客户端这么发，上游也收。
 pub fn ranges(shape: Shape, text: &str) -> Option<Vec<Range<usize>>> {
+    ranked_ranges(shape, text).map(|items| items.into_iter().map(|(r, _)| r).collect())
+}
+
+/// 原文里每个正文字符串引号之间的区间及其缓存前缀语义序号 `(range, semantic_rank)`。
+///
+/// 返回的向量按原文 `range.start` 升序排列（便于二分匹配），而 `semantic_rank` 按模型前缀
+/// 逻辑顺序（`tools` → `system`/`instructions` → `messages`/`input`/`contents` 从旧到新）递增，
+/// 供脱敏账本按语义前缀顺序分配占位符编号，彻底消除 JSON 字段顺序不同引发的跨轮编号漂移。
+pub fn ranked_ranges(shape: Shape, text: &str) -> Option<Vec<(Range<usize>, usize)>> {
     let value = parse(text)?;
     let mut tree = Tree::default();
-    for s in spots(shape, &value) {
-        tree.insert(s.path());
+    for (rank, s) in spots(shape, &value).into_iter().enumerate() {
+        tree.insert(s.path(), rank);
     }
     let mut out = Vec::new();
     if !tree.is_empty() {
@@ -118,12 +127,12 @@ fn parse(text: &str) -> Option<Value> {
 struct Tree {
     keys: HashMap<String, Tree>,
     indices: HashMap<usize, Tree>,
-    /// 这个位置本身是一个正文字符串
-    leaf: bool,
+    /// 这个位置本身是一个正文字符串，记录它在缓存前缀语义顺序里的序号
+    leaf: Option<usize>,
 }
 
 impl Tree {
-    fn insert(&mut self, path: &[Step]) {
+    fn insert(&mut self, path: &[Step], rank: usize) {
         let mut at = self;
         for s in path {
             at = match s {
@@ -131,11 +140,11 @@ impl Tree {
                 Step::Index(i) => at.indices.entry(*i).or_default(),
             };
         }
-        at.leaf = true;
+        at.leaf.get_or_insert(rank);
     }
 
     fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.indices.is_empty() && !self.leaf
+        self.keys.is_empty() && self.indices.is_empty() && self.leaf.is_none()
     }
 }
 
@@ -158,10 +167,10 @@ impl<'t> Frame<'t> {
     }
 }
 
-/// 走一遍 JSON 原文（已经解析过，是合规的），把树上的字符串在原文里的位置记下来。
+/// 走一遍 JSON 原文（已经解析过，是合规的），把树上的字符串在原文里的位置连同语义序号记下来。
 ///
 /// **只扫一遍、不建树**：位置一边走一边对，一个不在树上的对象或数组里面什么都不记。
-fn walk(text: &str, root: &Tree, out: &mut Vec<Range<usize>>) {
+fn walk(text: &str, root: &Tree, out: &mut Vec<(Range<usize>, usize)>) {
     let b = text.as_bytes();
     let mut stack: Vec<Frame<'_>> = Vec::new();
     let mut i = 0;
@@ -202,7 +211,9 @@ fn walk(text: &str, root: &Tree, out: &mut Vec<Range<usize>>) {
                 match stack.last_mut() {
                     // 对象里还没读到键：这一个就是键
                     Some(Frame::Object(_, k @ None)) => *k = Some(key(&text[start - 1..i])),
-                    Some(f) if f.child().is_some_and(|t| t.leaf) => out.push(start..end),
+                    Some(f) if let Some(rank) = f.child().and_then(|t| t.leaf) => {
+                        out.push((start..end, rank))
+                    }
                     _ => {}
                 }
             }
@@ -252,8 +263,9 @@ fn each_field(c: &mut Collect, v: &Value, k: &str, field: &str) {
 
 // ───────────────────────────────────────────────────────── Anthropic
 
-/// 系统提示、每个角色的消息、工具的说明
+/// 按缓存前缀顺序收集：工具说明 → 系统提示 → 每个角色的消息
 fn anthropic(c: &mut Collect, v: &Value) {
+    each_field(c, v, "tools", "description");
     if let Some(sys) = v.get("system") {
         c.key("system", |c| c.text_of(sys, false));
     }
@@ -275,7 +287,6 @@ fn anthropic(c: &mut Collect, v: &Value) {
             })
         });
     }
-    each_field(c, v, "tools", "description");
 }
 
 fn anthropic_block(c: &mut Collect, b: &Value) {
@@ -310,9 +321,19 @@ fn anthropic_block(c: &mut Collect, b: &Value) {
 
 // ───────────────────────────────────────────────────────── Chat
 
-/// 每个角色的消息：文字、拒答、推理（`reasoning_content` / `reasoning`）、工具调用的参数，
-/// 工具消息的内容；预测输出；工具的说明
+/// 按缓存前缀顺序收集：工具说明 → 每个角色的消息 → 预测输出
 fn chat(c: &mut Collect, v: &Value) {
+    c.key("tools", |c| {
+        for (i, t) in each(v, "tools") {
+            c.index(i, |c| {
+                for k in ["function", "custom"] {
+                    if let Some(f) = t.get(k) {
+                        c.key(k, |c| c.field(f, "description", false));
+                    }
+                }
+            });
+        }
+    });
     for (i, m) in each(v, "messages") {
         let tool = str_of(m, "role") == Some("tool");
         c.key("messages", |c| {
@@ -349,17 +370,6 @@ fn chat(c: &mut Collect, v: &Value) {
             c.key("content", |c| chat_content(c, content, false))
         });
     }
-    c.key("tools", |c| {
-        for (i, t) in each(v, "tools") {
-            c.index(i, |c| {
-                for k in ["function", "custom"] {
-                    if let Some(f) = t.get(k) {
-                        c.key(k, |c| c.field(f, "description", false));
-                    }
-                }
-            });
-        }
-    });
 }
 
 /// 字符串，或者正文、拒答和原生思考块里的文字。签名仍是协议元数据。
@@ -390,8 +400,9 @@ fn chat_content(c: &mut Collect, content: &Value, in_tool_result: bool) {
 
 // ───────────────────────────────────────────────────────── Responses
 
-/// `instructions`、`input`（一个字符串，或者一条条的条目）、工具的说明
+/// 按缓存前缀顺序收集：工具说明 → `instructions` → `input`
 fn responses(c: &mut Collect, v: &Value) {
+    responses_tools(c, v);
     c.field(v, "instructions", false);
     if let Some(input) = v.get("input") {
         c.key("input", |c| match input {
@@ -404,7 +415,6 @@ fn responses(c: &mut Collect, v: &Value) {
             _ => {}
         });
     }
-    responses_tools(c, v);
 }
 
 fn responses_item(c: &mut Collect, item: &Value) {
@@ -482,9 +492,17 @@ fn responses_tools(c: &mut Collect, v: &Value) {
 
 // ───────────────────────────────────────────────────────── Gemini
 
-/// 系统提示、每个角色的每一块（文字和推理、函数调用的参数、函数结果、代码执行的代码和输出）、
-/// 函数的说明。数 token 的请求可能把整个生成请求包在 `generateContentRequest` 里
+/// 按缓存前缀顺序收集：工具说明 → 系统提示 → 每个角色的每一块；
+/// 数 token 的请求可能把整个生成请求包在 `generateContentRequest` 里
 fn gemini(c: &mut Collect, v: &Value) {
+    c.key("tools", |c| {
+        for (i, t) in each(v, "tools") {
+            let Some(k) = gemini_key(t, "functionDeclarations") else {
+                continue;
+            };
+            c.index(i, |c| each_field(c, t, &k, "description"));
+        }
+    });
     if let Some(k) = gemini_key(v, "systemInstruction") {
         let sys = &v[k.as_str()];
         c.key(&k, |c| match sys {
@@ -495,14 +513,6 @@ fn gemini(c: &mut Collect, v: &Value) {
     for (i, content) in each(v, "contents") {
         c.key("contents", |c| c.index(i, |c| gemini_parts(c, content)));
     }
-    c.key("tools", |c| {
-        for (i, t) in each(v, "tools") {
-            let Some(k) = gemini_key(t, "functionDeclarations") else {
-                continue;
-            };
-            c.index(i, |c| each_field(c, t, &k, "description"));
-        }
-    });
     if let Some(k) = gemini_key(v, "generateContentRequest") {
         let inner = &v[k.as_str()];
         c.key(&k, |c| gemini(c, inner));
@@ -549,21 +559,8 @@ fn gemini_embed(c: &mut Collect, v: &Value) {
 
 // ───────────────────────────────────────────────────────── Bedrock
 
-/// 系统提示、每个角色的每一块（文字、文本文档、推理的文字、工具调用的参数、工具结果）、
-/// 工具的说明
+/// 按缓存前缀顺序收集：工具说明 → 系统提示 → 每个角色的每一块
 fn bedrock(c: &mut Collect, v: &Value) {
-    each_field(c, v, "system", "text");
-    for (i, m) in each(v, "messages") {
-        c.key("messages", |c| {
-            c.index(i, |c| {
-                c.key("content", |c| {
-                    for (j, b) in each(m, "content") {
-                        c.index(j, |c| bedrock_block(c, b));
-                    }
-                })
-            })
-        });
-    }
     if let Some(cfg) = v.get("toolConfig") {
         c.key("toolConfig", |c| {
             c.key("tools", |c| {
@@ -574,6 +571,18 @@ fn bedrock(c: &mut Collect, v: &Value) {
                         });
                     }
                 }
+            })
+        });
+    }
+    each_field(c, v, "system", "text");
+    for (i, m) in each(v, "messages") {
+        c.key("messages", |c| {
+            c.index(i, |c| {
+                c.key("content", |c| {
+                    for (j, b) in each(m, "content") {
+                        c.index(j, |c| bedrock_block(c, b));
+                    }
+                })
             })
         });
     }

@@ -152,6 +152,114 @@ fn first_user_text(v: &Value) -> String {
     }
 }
 
+/// 校验并规整可用作上游 `session-id` / `prompt_cache_key` 的会话键：
+/// 非空、长度不超过 128、不含控制字符。
+pub fn valid_cache_key(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty() && s.len() <= 128 && s.chars().all(|c| !c.is_control())).then(|| s.to_string())
+}
+
+/// 将私有会话标识或内容指纹做单向 blake3 哈希，输出固定前缀的匿名稳定缓存键 `tws-<32位hex>`。
+/// 不包含设备 ID、账号 UUID 或客户端原始会话标识，同时对同一段对话跨轮 100% 稳定。
+pub fn anonymous_cache_key(seed: &str) -> String {
+    let hex = blake3::hash(seed.as_bytes()).to_hex();
+    format!("tws-{}", &hex[..32])
+}
+
+/// 协议标准会话请求头（Codex、Responses 网关与 ThinkWatch 级联使用，允许原样传递）。
+const EXPLICIT_SESSION_HEADERS: &[&str] = &[
+    "session-id",
+    "session_id",
+    "x-session-id",
+    "conversation_id",
+];
+
+/// 客户端私有会话请求头（含 Claude Code / OpenCode / DeepSeek Harness 等）。
+/// 这些头不直接原样外传，而是经单向哈希匿名化为稳定缓存键。
+const PRIVATE_SESSION_HEADERS: &[&str] = &[
+    "x-claude-code-session-id",
+    "x-opencode-session",
+    "x-session-affinity",
+    "x-deepseek-harness-session-id",
+];
+
+/// 读取客户端携带的显式协议会话请求头（原样值，已做合法性校验）。
+pub fn explicit_session_header(headers: &axum::http::HeaderMap) -> Option<String> {
+    EXPLICIT_SESSION_HEADERS.iter().find_map(|k| {
+        headers
+            .get(*k)
+            .and_then(|v| v.to_str().ok())
+            .and_then(valid_cache_key)
+    })
+}
+
+/// 读取客户端私有会话标识：优先读取私有会话请求头，其次读取 Anthropic `metadata.user_id`。
+fn private_session_raw(headers: &axum::http::HeaderMap, body: Option<&Value>) -> Option<String> {
+    if let Some(h) = PRIVATE_SESSION_HEADERS.iter().find_map(|k| {
+        headers
+            .get(*k)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
+    }) {
+        return Some(h.to_string());
+    }
+    body.and_then(|v| v.get("metadata"))
+        .and_then(|m| m.get("user_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control()))
+        .map(str::to_string)
+}
+
+/// 基于客户端请求头与可选解析后的请求体，推导用于上游路由粘性与 Prompt Cache 的稳定缓存键。
+///
+/// 优先级：
+/// 1. 显式协议会话头（`session-id` / `session_id` / `x-session-id` / `conversation_id`）→ 原样沿用；
+/// 2. 请求体自带的 `prompt_cache_key` → 原样沿用；
+/// 3. 私有会话标识（`x-claude-code-session-id` / `x-opencode-session` / `x-session-affinity` /
+///    `x-deepseek-harness-session-id` / Anthropic `metadata.user_id`）联合内容指纹单向哈希为 `tws-<32hex>`
+///    （同一窗口内主会话与子代理/标题请求按内容指纹天然隔离，零隐私泄露）；
+/// 4. 纯内容指纹 `fingerprint(body)` 单向哈希为 `tws-<32hex>`。
+pub fn outbound_cache_key(headers: &axum::http::HeaderMap, body: Option<&Value>) -> Option<String> {
+    if let Some(explicit) = explicit_session_header(headers) {
+        return Some(explicit);
+    }
+    if let Some(key) = body
+        .and_then(|v| v.get("prompt_cache_key"))
+        .and_then(Value::as_str)
+        .and_then(valid_cache_key)
+    {
+        return Some(key);
+    }
+    let fp = body.and_then(fingerprint);
+    if let Some(private) = private_session_raw(headers, body) {
+        let seed = match fp.as_deref() {
+            Some(fp) => format!("priv:{private}\n{fp}"),
+            None => format!("priv:{private}"),
+        };
+        return Some(anonymous_cache_key(&seed));
+    }
+    fp.map(|fp| anonymous_cache_key(&format!("fp:{fp}")))
+}
+
+/// 仅凭请求头推导匿名会话键（用于 WebSocket 升级等无请求体场景）。
+pub fn outbound_cache_key_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    outbound_cache_key(headers, None)
+}
+
+/// 从原始请求字节推导稳定缓存键：若请求头已带显式协议会话头，则直接返回而不解析 JSON。
+pub fn outbound_cache_key_from_bytes(
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Option<String> {
+    if let Some(explicit) = explicit_session_header(headers) {
+        return Some(explicit);
+    }
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    outbound_cache_key(headers, parsed.as_ref())
+}
+
 /// 这次请求属于哪一段对话。
 ///
 /// **请求自己带着会话标识时用它**：`prompt_cache_key`，Codex 每段对话一个（就是
@@ -387,5 +495,57 @@ mod tests {
         assert!(!f.contains("机密"), "{f}");
         assert!(!f.contains("私密"), "{f}");
         assert_eq!(f.len(), 25, "两段 12 位加一个连字符：{f}");
+    }
+
+    #[test]
+    fn outbound_cache_key_anonymizes_claude_code_and_isolates_subagents() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(
+            "x-claude-code-session-id",
+            "cc-secret-device-session-99".parse().unwrap(),
+        );
+        let turn1 = body("主会话系统提示", "重构认证模块", 0);
+        let turn8 = body("主会话系统提示", "重构认证模块", 8);
+        let subagent = body("子代理提示", "帮我起个标题", 0);
+
+        let k1 = outbound_cache_key(&h, Some(&turn1)).unwrap();
+        let k8 = outbound_cache_key(&h, Some(&turn8)).unwrap();
+        let ks = outbound_cache_key(&h, Some(&subagent)).unwrap();
+
+        assert!(k1.starts_with("tws-"), "{k1}");
+        assert_eq!(k1.len(), 36);
+        assert!(!k1.contains("cc-secret"), "不得泄露客户端原始会话头");
+        assert_eq!(k1, k8, "同一会话跨轮增长必须保持完全一致的匿名缓存键");
+        assert_ne!(k1, ks, "同一窗口内的子代理/标题请求必须与主会话隔离");
+
+        // 无私有头时可从 Anthropic metadata.user_id 派生且同样匿名稳定
+        let mut meta_turn1 = turn1.clone();
+        meta_turn1["metadata"] = json!({"user_id": "user_dev123_account_acc456_session_abc"});
+        let mut meta_turn5 = turn8.clone();
+        meta_turn5["metadata"] = json!({"user_id": "user_dev123_account_acc456_session_abc"});
+        let km1 = outbound_cache_key(&axum::http::HeaderMap::new(), Some(&meta_turn1)).unwrap();
+        let km5 = outbound_cache_key(&axum::http::HeaderMap::new(), Some(&meta_turn5)).unwrap();
+        assert!(km1.starts_with("tws-") && !km1.contains("dev123") && !km1.contains("acc456"));
+        assert_eq!(km1, km5);
+
+        // 纯无头 SDK 也能凭内容指纹获得稳定匿名缓存键
+        let kf1 = outbound_cache_key(&axum::http::HeaderMap::new(), Some(&turn1)).unwrap();
+        let kf8 = outbound_cache_key(&axum::http::HeaderMap::new(), Some(&turn8)).unwrap();
+        assert!(kf1.starts_with("tws-"));
+        assert_eq!(kf1, kf8);
+
+        // 显式协议头与请求体原生 prompt_cache_key 原样保留
+        let mut explicit = axum::http::HeaderMap::new();
+        explicit.insert("session-id", "codex-native-1".parse().unwrap());
+        assert_eq!(
+            outbound_cache_key(&explicit, Some(&turn1)).as_deref(),
+            Some("codex-native-1")
+        );
+        let mut with_key = turn1.clone();
+        with_key["prompt_cache_key"] = json!("native-key-2");
+        assert_eq!(
+            outbound_cache_key(&axum::http::HeaderMap::new(), Some(&with_key)).as_deref(),
+            Some("native-key-2")
+        );
     }
 }

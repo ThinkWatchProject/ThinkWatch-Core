@@ -2277,6 +2277,19 @@ async fn request(state: &AppState, p: &mut Pipes, id: u64, next: Next) -> Result
     };
     // 和 HTTP 那条路一样，参数改写作用在插件改过的那一版上
     let mut out = rewrite(out, &sent, &set);
+    // 除非上游显式开启 `forward_client_identity`（且不是 ChatGPT 账号），否则按字节剥离
+    // `client_metadata` 里的客户端安装 ID / turn 元数据，保持其余字段键序零改动
+    let should_strip_identity = provider.is_some_and(|p| {
+        let chatgpt = p.effective_protocol() == Some(tw_config::Protocol::Chatgpt);
+        chatgpt || !p.forward_client_identity
+    });
+    if should_strip_identity {
+        let body = bytes::Bytes::from(out);
+        let stripped =
+            crate::egress::strip_body_identity(tw_dialect::ir::Dialect::Responses, &body)
+                .unwrap_or(body);
+        out = String::from_utf8_lossy(&stripped).into_owned();
+    }
     if let Some(provider) = provider
         && (!provider.extra_body.is_empty() || cache_key.is_some())
     {

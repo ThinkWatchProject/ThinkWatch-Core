@@ -407,9 +407,12 @@ pub fn look_hits_with(
     let ledger = if !mode.acts() {
         Ledger::new(Scheme::SECRET)
     } else {
-        // 只要账本：换过的那一份在每一跳发出去之前才写（见 `replace`），这里不抄一份。只记录
-        // 的规则命中的值不编号：它们原样发出
-        crate::redact::replace::number(text, &rules.to_replace(&hits), seed.avoiding(text))
+        // 只要账本：换过的那一份在每一跳发出去之前才写（见 `replace`），这里不抄一份。
+        // 按缓存前缀语义序（tools → system → messages）分配编号，防止客户端将 messages 写在
+        // system/tools 之前时新轮次消息抢占占位符编号而击穿静态前缀缓存。
+        let to_replace = rules.to_replace(&hits);
+        let ordered = order_for_numbering(text, &to_replace, shape);
+        crate::redact::replace::number(text, &ordered, seed.avoiding(text))
     };
     Look {
         found,
@@ -453,8 +456,35 @@ pub fn replace_with(
         // 没命中就原样返回，连一次拷贝都不做
         return (body, ledger.clone());
     }
-    let r = crate::redact::replace::apply(text, &hits, ledger.clone());
+    let ordered = order_for_numbering(text, &hits, shape);
+    let numbered = crate::redact::replace::number(text, &ordered, ledger.clone());
+    let r = crate::redact::replace::apply(text, &hits, numbered);
     (bytes::Bytes::from(r.text), r.ledger)
+}
+
+/// 将待替换的命中按模型缓存前缀的语义顺序（`tools` → `system`/`instructions` → `messages`/`input`）
+/// 重排用于分配占位符编号。实际字符替换仍按原文字节区间进行，互不影响。
+fn order_for_numbering(text: &str, hits: &[Hit], shape: Shape) -> Vec<Hit> {
+    if hits.len() <= 1 {
+        return hits.to_vec();
+    }
+    let Some(spans) = tw_dialect::written::ranked_ranges(shape, text) else {
+        return hits.to_vec();
+    };
+    let mut ranked: Vec<(usize, usize, Hit)> = hits
+        .iter()
+        .map(|h| {
+            let after = spans.partition_point(|(s, _)| s.start <= h.bytes.start);
+            let rank = if after > 0 && spans[after - 1].0.end >= h.bytes.end {
+                spans[after - 1].1
+            } else {
+                usize::MAX
+            };
+            (rank, h.bytes.start, h.clone())
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, start, _)| (*rank, *start));
+    ranked.into_iter().map(|(_, _, h)| h).collect()
 }
 
 /// 装 base64 的那几个键：图片和文件的内容（Anthropic 的 `data`、Bedrock 的 `bytes`、
@@ -714,13 +744,41 @@ mod tests {
             r#"{"messages":[{"role":"user","content":"<<TW_SECRET_2>>"}],"system":"<<TW_SECRET_1>>"}"#
         );
         assert_eq!(ledger.len(), 2);
-        // 各起一本账的话号就对调了 —— 这条测试防的就是它
+        // 即便脱离原账本单独按语义前缀序编号，system 也永远排在 messages 之前拿 1 号，
+        // 彻底避免 Claude Code 等将 messages 写在 system 前面导致的跨轮占位符漂移
         let (alone, _) = replace(Mode::Enforce, &RuleSet::defaults(), hop.into(), &fresh(), S);
-        assert!(
-            String::from_utf8(alone.to_vec())
-                .unwrap()
-                .contains(r#""system":"<<TW_SECRET_2>>""#)
+        assert_eq!(
+            String::from_utf8(alone.to_vec()).unwrap(),
+            r#"{"messages":[{"role":"user","content":"<<TW_SECRET_2>>"}],"system":"<<TW_SECRET_1>>"}"#
         );
+    }
+
+    /// Claude Code 把 messages 写在 system 和 tools 前面：第 2 轮 messages 新增密钥时，
+    /// 静态 tools 与 system 的占位符编号必须保持 100% 稳定不漂移，守住前缀缓存
+    #[test]
+    fn semantic_prefix_numbering_prevents_drift_when_messages_precede_system_and_tools() {
+        let tool_key = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let sys_key = KEY;
+        let msg_key = "ghp_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+        let turn1 = format!(
+            r#"{{"model":"claude-sonnet-5","messages":[{{"role":"user","content":"hi"}}],"system":"{sys_key}","tools":[{{"name":"t","description":"{tool_key}"}}]}}"#
+        );
+        let turn2 = format!(
+            r#"{{"model":"claude-sonnet-5","messages":[{{"role":"user","content":"hi"}},{{"role":"user","content":"new {msg_key}"}}],"system":"{sys_key}","tools":[{{"name":"t","description":"{tool_key}"}}]}}"#
+        );
+        let rules = RuleSet::defaults();
+        let (_, l1) = look(Mode::Enforce, &rules, turn1.as_bytes(), S);
+        let (out1, _) = replace(Mode::Enforce, &rules, turn1.into(), &l1, S);
+        let (_, l2) = look(Mode::Enforce, &rules, turn2.as_bytes(), S);
+        let (out2, _) = replace(Mode::Enforce, &rules, turn2.into(), &l2, S);
+
+        let v1: serde_json::Value = serde_json::from_slice(&out1).unwrap();
+        let v2: serde_json::Value = serde_json::from_slice(&out2).unwrap();
+        assert_eq!(v1["tools"][0]["description"], "<<TW_SECRET_1>>");
+        assert_eq!(v1["system"], "<<TW_SECRET_2>>");
+        assert_eq!(v2["tools"][0]["description"], "<<TW_SECRET_1>>");
+        assert_eq!(v2["system"], "<<TW_SECRET_2>>");
+        assert_eq!(v2["messages"][1]["content"], "new <<TW_SECRET_3>>");
     }
 
     #[test]

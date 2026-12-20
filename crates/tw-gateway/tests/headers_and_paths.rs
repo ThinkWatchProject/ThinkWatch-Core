@@ -703,3 +703,73 @@ async fn a_responses_upstream_keeps_session_and_codex_protocol_headers_without_c
         );
     }
 }
+
+#[tokio::test]
+async fn thinkwatch_cascade_upstream_receives_anonymous_x_session_id_while_public_anthropic_does_not()
+ {
+    // 1. 级联到 ThinkWatch 企业版（balance: thinkwatch）的 Anthropic 上游：
+    //    剥离原始 x-claude-code-session-id / metadata.user_id，但附带匿名稳定的 x-session-id (tws-...)
+    let (up, seen) = start_upstream().await;
+    let cascade = Provider {
+        name: "thinkwatch-ent".into(),
+        base_url: format!("http://{up}"),
+        key: Some("sk-ent".into()),
+        protocol: Some(Protocol::Anthropic),
+        balance: tw_config::BalanceSetting::Thinkwatch,
+        models: vec!["claude-sonnet-5".into()],
+        ..Default::default()
+    };
+    let gw = start_gateway(cascade).await;
+    let body = r#"{"model":"claude-sonnet-5","max_tokens":64,"metadata":{"user_id":"user_dev_acc_sess_9"},"messages":[{"role":"user","content":"hi"}]}"#;
+    post(
+        gw,
+        "/v1/messages",
+        &[
+            ("x-api-key", "tw-testkey"),
+            ("content-type", "application/json"),
+            ("anthropic-version", "2023-06-01"),
+            ("x-claude-code-session-id", "cc-private-99"),
+        ],
+        body,
+    )
+    .await;
+    {
+        let g = seen.lock().unwrap();
+        let sid = g
+            .headers
+            .get("x-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("ThinkWatch 级联上游应收到匿名 x-session-id");
+        assert!(sid.starts_with("tws-"), "{sid}");
+        assert!(!sid.contains("cc-private-99") && !sid.contains("user_dev"));
+        assert!(g.headers.get("x-claude-code-session-id").is_none());
+        assert!(!String::from_utf8_lossy(&g.body).contains("user_dev"));
+    }
+
+    // 2. 第三方公共 Anthropic 上游（默认 balance: auto）：依然零会话头，守住隐私边界
+    let (pub_up, pub_seen) = start_upstream().await;
+    let public = Provider {
+        name: "public-anthropic".into(),
+        base_url: format!("http://{pub_up}"),
+        key: Some("sk-pub".into()),
+        protocol: Some(Protocol::Anthropic),
+        models: vec!["claude-sonnet-5".into()],
+        ..Default::default()
+    };
+    let gw2 = start_gateway(public).await;
+    post(
+        gw2,
+        "/v1/messages",
+        &[
+            ("x-api-key", "tw-testkey"),
+            ("content-type", "application/json"),
+            ("anthropic-version", "2023-06-01"),
+            ("x-claude-code-session-id", "cc-private-99"),
+        ],
+        body,
+    )
+    .await;
+    let g2 = pub_seen.lock().unwrap();
+    assert!(g2.headers.get("x-session-id").is_none());
+    assert!(g2.headers.get("x-claude-code-session-id").is_none());
+}

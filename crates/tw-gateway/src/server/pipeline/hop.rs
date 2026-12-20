@@ -153,6 +153,9 @@ struct Outbound {
     /// 请求体里的提示缓存断点是转换时自动标的（客户端一个都没标）：发给的是这个模型。
     /// 上游拒了这些断点就去掉再发一次（见 [`crate::cache_marks`]）
     auto_cache: Option<String>,
+    /// 跨协议转换后请求体里带有自动注入或跨协议保留的 `prompt_cache_key` / `prompt_cache_retention`：
+    /// 第三方兼容中转拒收时自动剥离原地重试并记入 6 小时冷却表（见 [`crate::cache_marks`]）
+    auto_cache_key: Option<String>,
     /// 发出去的和客户端那一份（插件改过的话是改过的）说的不是一回事了：转换过格式，或者
     /// 去掉了上游不认的字段。报文记录照它决定另不另存（见 [`crate::content`]）。只改了模型名、
     /// 去掉了客户端的身份字段不算：模型名在尝试链上，为它另存一整份不值
@@ -804,20 +807,64 @@ pub(super) async fn try_upstreams<'a>(
             mode_session(&asked, provider, &sent_model, dialect, &mut out);
         }
 
-        if reading.generates
-            && !counting
-            && (!provider.extra_body.is_empty() || provider.use_client_prompt_cache_key)
-        {
-            let body = super::heavy(&out.body, || {
-                let cache_key = provider
-                    .use_client_prompt_cache_key
-                    .then(|| forward::client_prompt_cache_key(&req.body))
-                    .flatten();
-                forward::apply_extra_body(&out.body, cache_key.as_deref(), provider)
-            })
-            .await;
-            out.reshaped |= body.as_ptr() != out.body.as_ptr();
-            out.body = body;
+        if reading.generates && !counting {
+            let out_dialect = wire(req, &out);
+            let default_cache_key_target = out.target.is_some()
+                && (out.chatgpt
+                    || out_dialect == Some(tw_dialect::ir::Dialect::Responses)
+                    || (out_dialect == Some(tw_dialect::ir::Dialect::Chat)
+                        && tw_dialect::official::is_official_host(&provider.base_url)));
+            let key_refused = state
+                .cache_marks
+                .cache_key_refused(&provider.name, &sent_model);
+            let want_cache_key =
+                (default_cache_key_target || provider.use_client_prompt_cache_key) && !key_refused;
+            if out.target.is_some()
+                && key_refused
+                && matches!(
+                    out_dialect,
+                    Some(tw_dialect::ir::Dialect::Responses | tw_dialect::ir::Dialect::Chat)
+                )
+                && let Some(stripped) = crate::cache_marks::strip_prompt_cache_fields(&out.body)
+            {
+                tracing::debug!(
+                    provider = %provider.name,
+                    model = %sent_model,
+                    "跳过该上游冷却期内的 prompt_cache_key/prompt_cache_retention 字段"
+                );
+                out.body = Bytes::from(stripped);
+                out.reshaped = true;
+            } else if !provider.extra_body.is_empty() || want_cache_key {
+                let body = super::heavy(&out.body, || {
+                    let cache_key = want_cache_key
+                        .then(|| {
+                            forward::client_prompt_cache_key(&req.body).or_else(|| {
+                                crate::session::outbound_cache_key_from_bytes(
+                                    &req.headers,
+                                    &req.body,
+                                )
+                            })
+                        })
+                        .flatten();
+                    forward::apply_extra_body(&out.body, cache_key.as_deref(), provider)
+                })
+                .await;
+                out.reshaped |= body.as_ptr() != out.body.as_ptr();
+                out.body = body;
+            }
+            // 跨协议转换发往 Responses / Chat 且带有自动注入或保留的 prompt_cache_key / retention 时，
+            // 允许在遇到不兼容第三方中转回 400 时自动剥离重试一次
+            if out.target.is_some()
+                && !key_refused
+                && matches!(
+                    out_dialect,
+                    Some(tw_dialect::ir::Dialect::Responses | tw_dialect::ir::Dialect::Chat)
+                )
+                && (memchr::memmem::find(&out.body, b"prompt_cache_key").is_some()
+                    || memchr::memmem::find(&out.body, b"prompt_cache_retention").is_some())
+            {
+                out.auto_cache_key = Some(sent_model.clone());
+            }
         }
 
         // 出站脱敏的拦截档：换掉**这一跳真正发出去的那一份**（可能转换过
@@ -2925,6 +2972,7 @@ fn prepare(
         client_identity: provider.forward_client_identity && !chatgpt,
         harness_to_deepseek: harness && to_deepseek,
         harness_elsewhere: harness && !to_deepseek,
+        thinkwatch_upstream: provider.balance == tw_config::BalanceSetting::Thinkwatch,
     };
     Ok(Outbound {
         body,
@@ -2935,6 +2983,7 @@ fn prepare(
         hop,
         session,
         auto_cache,
+        auto_cache_key: None,
         reshaped,
     })
 }
@@ -3135,34 +3184,57 @@ async fn resend_uncached(
     r: reqwest::Response,
     repair_used: &mut bool,
 ) -> Result<(reqwest::Response, Option<Bytes>), SendError> {
-    let (Some(model), Some(wire)) = (resend.out.auto_cache.as_deref(), wire(req, resend.out))
-    else {
-        return Ok((r, None));
-    };
     if *repair_used || r.status() != 400 {
         return Ok((r, None));
     }
-    let Some(stripped) = tw_dialect::cache::strip_marks(wire, resend.body) else {
+    let mark_strip = resend
+        .out
+        .auto_cache
+        .as_deref()
+        .zip(wire(req, resend.out))
+        .and_then(|(model, wire)| {
+            tw_dialect::cache::strip_marks(wire, resend.body).map(|stripped| (model, stripped))
+        });
+    let key_strip = resend.out.auto_cache_key.as_deref().and_then(|model| {
+        crate::cache_marks::strip_prompt_cache_fields(resend.body).map(|stripped| (model, stripped))
+    });
+    if mark_strip.is_none() && key_strip.is_none() {
         return Ok((r, None));
-    };
+    }
     let status = r.status();
     let headers = r.headers().clone();
     let said = r.bytes().await.map_err(SendError::Http)?;
-    if !crate::cache_marks::refusal(&said) {
+    let stripped = if let Some((model, bytes)) = mark_strip
+        && crate::cache_marks::refusal(&said)
+    {
+        state
+            .cache_marks
+            .note(&provider.name, model, crate::server::now_ms());
+        tracing::info!(
+            provider = %provider.name,
+            model = %model,
+            "上游拒绝了转换时自动标的提示缓存断点，去掉断点后原地重试"
+        );
+        bytes
+    } else if let Some((model, bytes)) = key_strip
+        && crate::cache_marks::cache_key_refusal(&said)
+    {
+        state
+            .cache_marks
+            .note_cache_key(&provider.name, model, crate::server::now_ms());
+        tracing::info!(
+            provider = %provider.name,
+            model = %model,
+            "上游拒绝了自动注入的 prompt_cache_key/prompt_cache_retention，剥离后原地重试"
+        );
+        bytes
+    } else {
         let mut back = http::Response::new(said);
         *back.status_mut() = status;
         *back.headers_mut() = headers;
         return Ok((reqwest::Response::from(back), None));
-    }
-    state
-        .cache_marks
-        .note(&provider.name, model, crate::server::now_ms());
+    };
     *repair_used = true;
-    tracing::info!(
-        provider = %provider.name,
-        model = %model,
-        "the upstream refused the cache breakpoints added on conversion; sending again without them"
-    );
     let stripped = Bytes::from(stripped);
     let r = send(
         state,
@@ -3324,10 +3396,24 @@ async fn send(
         Some(z) => (z, Some("zstd")),
         None => (body, None),
     };
-    // 发往 ChatGPT 后端时，若客户端请求头未携带合法会话 ID，则提前从明文请求体提取
-    // `prompt_cache_key` 供 `identity_headers` 锚定同一段对话缓存，避免每次随机生成 UUID
+    // 发往 ChatGPT 后端时，若客户端请求头未携带合法显式会话 ID，则按统一策略推导稳定缓存键
+    // （优先出站明文 `prompt_cache_key`，其次入站私有会话头匿名哈希或内容指纹哈希），避免每轮随机 UUID
     let chatgpt_cache_key = (chatgpt && crate::chatgpt::session_from_headers(headers).is_none())
-        .then(|| forward::client_prompt_cache_key(&plain))
+        .then(|| {
+            forward::client_prompt_cache_key(&plain)
+                .or_else(|| crate::session::outbound_cache_key_from_bytes(headers, &req.body))
+        })
+        .flatten();
+    // 级联发往 ThinkWatch 企业版（`balance: thinkwatch`）时，若未透传标准 `session-id`/`session_id`，
+    // 则自动附带单向哈希后的匿名 `x-session-id`（`tws-...`），打通企业版会话亲和与跨协议缓存键
+    let forwarded_native_session = ["session-id", "session_id"]
+        .iter()
+        .any(|k| headers.contains_key(*k) && crate::egress::takes_from_client(&hop, k));
+    let cascade_session_id = (hop.thinkwatch_upstream && !chatgpt && !forwarded_native_session)
+        .then(|| {
+            crate::session::outbound_cache_key_from_bytes(headers, &req.body)
+                .or_else(|| forward::client_prompt_cache_key(&plain))
+        })
         .flatten();
     let build = |upstream_headers: &[(String, String)]| {
         let mut req = http.request(method.clone(), &url);
@@ -3357,6 +3443,11 @@ async fn send(
             if !forward::overridden(upstream_headers, k) {
                 req = req.header(k.as_str(), v.as_str());
             }
+        }
+        if let Some(sid) = &cascade_session_id
+            && !forward::overridden(upstream_headers, "x-session-id")
+        {
+            req = req.header("x-session-id", sid.as_str());
         }
         req = forward::apply_headers(req, upstream_headers);
         if chatgpt {

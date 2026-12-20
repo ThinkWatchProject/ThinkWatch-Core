@@ -89,8 +89,8 @@ pub fn compress(body: &[u8]) -> Option<Bytes> {
 
 /// 客户端本来就说 Responses、这一跳直通时，把请求体改成 Codex 后端接受的样子。
 ///
-/// 返回改好的请求体和删掉的字段。**只动这几处**，其余原样留着：Codex CLI 这类客户端
-/// 带着自定义工具和加密的推理条目，经过中间表示转一遍会丢东西。
+/// 返回改好的请求体和删掉的字段。**只通过 `splice` 局部改写这几处**，其余所有字段的
+/// 键序和字节前缀原样留着（避免整包重序列化破坏前缀缓存）。
 ///
 /// - `max_output_tokens` 后端不认，删掉并报出来；`stream`、`store` 改成后端要的值
 /// - `client_metadata` 里说明客户端是谁的几项删掉，**不算丢弃的字段**：和身份请求头
@@ -98,10 +98,14 @@ pub fn compress(body: &[u8]) -> Option<Bytes> {
 ///
 /// 请求体不是 JSON 对象时原样返回，由后端说它哪里不对。
 pub fn shape_passthrough(body: &Bytes) -> (Bytes, Vec<String>) {
-    let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
+    let Ok(before) = serde_json::from_slice::<Value>(body) else {
         return (body.clone(), Vec::new());
     };
-    let Some(obj) = v.as_object_mut() else {
+    if !before.is_object() {
+        return (body.clone(), Vec::new());
+    }
+    let mut after = before.clone();
+    let Some(obj) = after.as_object_mut() else {
         return (body.clone(), Vec::new());
     };
     let mut dropped = Vec::new();
@@ -111,10 +115,7 @@ pub fn shape_passthrough(body: &Bytes) -> (Bytes, Vec<String>) {
     obj.insert("stream".into(), Value::Bool(true));
     obj.insert("store".into(), Value::Bool(false));
     remove_identity_metadata(obj);
-    match serde_json::to_vec(&v) {
-        Ok(b) => (Bytes::from(b), dropped),
-        Err(_) => (body.clone(), Vec::new()),
-    }
+    (crate::forward::rewritten(body, &before, &after), dropped)
 }
 
 /// 转换过来的请求：先从中间表示里去掉输出上限。返回客户端那边这个字段叫什么，没设就是
@@ -132,61 +133,52 @@ pub fn drop_output_limit(request: &mut tw_dialect::ir::Request, client: Dialect)
     )
 }
 
-/// 编码好的请求体改成流式。**客户端要不要流，会话里记着**；这里改的只是发给后端的那一份
+/// 编码好的请求体改成流式。**客户端要不要流，会话里记着**；这里改的只是发给后端的那一份。
+/// 优先按字节局部改写，已是 `stream: true` 时原样返回。
 pub fn force_stream(body: Vec<u8>) -> Vec<u8> {
-    let Ok(mut v) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(before) = serde_json::from_slice::<Value>(&body) else {
         return body;
     };
-    let Some(obj) = v.as_object_mut() else {
+    if !before.is_object() {
         return body;
-    };
-    obj.insert("stream".into(), Value::Bool(true));
-    serde_json::to_vec(&v).unwrap_or(body)
+    }
+    if before.get("stream").and_then(Value::as_bool) == Some(true) {
+        return body;
+    }
+    let mut after = before.clone();
+    if let Some(obj) = after.as_object_mut() {
+        obj.insert("stream".into(), Value::Bool(true));
+    }
+    match crate::splice::rewrite(&body, &before, &after) {
+        crate::splice::Rewrite::Changed(out) => out,
+        crate::splice::Rewrite::Same => body,
+        crate::splice::Rewrite::Unusual => serde_json::to_vec(&after).unwrap_or(body),
+    }
 }
 
-/// 校验并规整可用作 Codex 后端 `session-id` 的会话标识：非空、长度不超 128、不含控制字符
-fn valid_session(s: &str) -> Option<String> {
-    let s = s.trim();
-    (!s.is_empty() && s.len() <= 128 && s.chars().all(|c| !c.is_control())).then(|| s.to_string())
-}
-
-/// 从客户端请求头里取出合法的会话 ID，供 `identity_headers` 与发送路径共享同一套判定
+/// 从客户端请求头里取出合法的显式会话 ID，供 `identity_headers` 与发送路径共享同一套判定
 pub(crate) fn session_from_headers(client: &axum::http::HeaderMap) -> Option<String> {
-    [
-        "session-id",
-        "session_id",
-        "x-session-id",
-        "conversation_id",
-    ]
-    .iter()
-    .find_map(|k| {
-        client
-            .get(*k)
-            .and_then(|v| v.to_str().ok())
-            .and_then(valid_session)
-    })
+    crate::session::explicit_session_header(client)
 }
 
-/// 发给 Codex 后端的身份头，加在配置的请求头之后。
-///
-/// - `session-id`：优先沿用客户端请求头里的会话 ID，其次沿用请求体里的 `prompt_cache_key`
-///   （经由中转网关或标准 Responses SDK 调用时请求头可能未带会话头），同一段对话落在后端
-///   同一处，prompt cache 才命中得上；两者都没有时才每个请求新起一个
-/// - 数据驻留：从 access token 里读，账号要求时才带
-pub fn identity_headers(
+fn identity_headers_inner(
     client: &axum::http::HeaderMap,
     upstream: &[(String, String)],
     prompt_cache_key: Option<&str>,
+    include_sse_accept: bool,
 ) -> Vec<(String, String)> {
     let session = session_from_headers(client)
-        .or_else(|| prompt_cache_key.and_then(valid_session))
+        .or_else(|| prompt_cache_key.and_then(crate::session::valid_cache_key))
+        .or_else(|| crate::session::outbound_cache_key_from_headers(client))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut out = vec![
         ("originator".to_string(), crate::ORIGINATOR.to_string()),
         ("user-agent".to_string(), crate::user_agent()),
         ("session-id".to_string(), session),
-        ("accept".to_string(), "text/event-stream".to_string()),
     ];
+    if include_sse_accept {
+        out.push(("accept".to_string(), "text/event-stream".to_string()));
+    }
     let residency = upstream
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
@@ -196,6 +188,29 @@ pub fn identity_headers(
         out.push((RESIDENCY_HEADER.to_string(), r));
     }
     out
+}
+
+/// 发给 Codex 后端的 HTTP 身份头，加在配置的请求头之后。
+///
+/// - `session-id`：优先沿用客户端显式会话头，其次沿用调用方推导的稳定缓存键（含
+///   `prompt_cache_key`、Claude Code / OpenCode 私有会话头匿名哈希或内容指纹哈希），
+///   确保跨协议与多客户端对话落在后端同一槽位以命中 prompt cache；全部缺失时才随机生成
+/// - 数据驻留：从 access token 里读，账号要求时才带
+pub fn identity_headers(
+    client: &axum::http::HeaderMap,
+    upstream: &[(String, String)],
+    prompt_cache_key: Option<&str>,
+) -> Vec<(String, String)> {
+    identity_headers_inner(client, upstream, prompt_cache_key, true)
+}
+
+/// 发给 Codex 后端的 WebSocket 握手身份头（不含 HTTP SSE 专属的 `accept: text/event-stream`）。
+pub fn ws_identity_headers(
+    client: &axum::http::HeaderMap,
+    upstream: &[(String, String)],
+    prompt_cache_key: Option<&str>,
+) -> Vec<(String, String)> {
+    identity_headers_inner(client, upstream, prompt_cache_key, false)
 }
 
 // ---------------------------------------------------------------- 账户

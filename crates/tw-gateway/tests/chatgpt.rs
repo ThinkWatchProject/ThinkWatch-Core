@@ -540,6 +540,54 @@ async fn claude_code_reaches_the_codex_backend_without_its_own_headers() {
         ]
     );
     assert!(sent.get("metadata").is_none(), "{sent}");
+
+    // 同一 Claude Code 会话第 2 轮增长对话：必须产出完全一致的匿名 session-id 与 prompt_cache_key，
+    // 且绝不泄露原始 x-claude-code-session-id 或 metadata.user_id
+    let sid1 = headers
+        .get("session-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+    let pck1 = sent["prompt_cache_key"].as_str().unwrap().to_string();
+    assert!(sid1.starts_with("tws-"), "{sid1}");
+    assert_eq!(sid1, pck1);
+    assert!(!sid1.contains("sess-1") && !sid1.contains("user_abc"));
+
+    let (status2, _, body2) = post_json(
+        gw,
+        "/v1/messages",
+        &[
+            ("x-api-key", "tw-k"),
+            ("anthropic-version", "2023-06-01"),
+            ("x-claude-code-session-id", "sess-1"),
+        ],
+        json!({
+            "model": "gpt-5.5",
+            "max_tokens": 64,
+            "stream": true,
+            "metadata": {"user_id": "user_abc_account_123_session_456"},
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": "next turn"}
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status2, 200, "{body2}");
+
+    let seen = backend.seen.lock().unwrap().clone();
+    let (_, headers2, sent2) = &seen[1];
+    assert_eq!(
+        headers2.get("session-id").and_then(|v| v.to_str().ok()),
+        Some(sid1.as_str()),
+        "Claude Code 跨协议走 ChatGPT 后端时多轮必须保持稳定的匿名 session-id"
+    );
+    assert_eq!(
+        sent2["prompt_cache_key"].as_str(),
+        Some(pck1.as_str()),
+        "Claude Code 跨协议走 ChatGPT 后端时多轮必须保持稳定的匿名 prompt_cache_key"
+    );
 }
 
 #[tokio::test]

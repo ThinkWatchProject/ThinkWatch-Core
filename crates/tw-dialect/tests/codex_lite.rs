@@ -177,11 +177,24 @@ fn every_tool_codex_declares_in_input_reaches_the_upstream() {
             matches!(&patch.kind, ToolKind::Function { schema, .. } if schema["properties"]["input"]["type"] == "string"),
             "{upstream:?}: {patch:?}"
         );
-        // 系统提示：基础指令、MCP 服务器的说明
+        // 系统提示：基础指令与对话开头声明的 MCP 说明保持在顶层 system；
+        // 对话中途 tool_search_output 发现的 namespace 说明留在对话消息原位，避免污染前缀缓存
         let system = r.system.join("\n");
         assert!(system.contains("You are Codex"), "{upstream:?}");
         assert!(system.contains("Plan events."), "{upstream:?}");
-        assert!(system.contains("Files in Drive."), "{upstream:?}");
+        assert!(
+            !system.contains("Files in Drive."),
+            "中途搜到的 namespace 说明不应回插顶层 system: {upstream:?}"
+        );
+        let in_messages = r
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .any(|p| matches!(p, Part::Text(t) if t.contains("Files in Drive.")));
+        assert!(
+            in_messages,
+            "中途搜到的 namespace 说明应留在消息原位让模型看到: {upstream:?}"
+        );
 
         // 历史里的四次调用（含老式的 local_shell_call 和工具搜索）都在，每次都有结果
         let calls: Vec<&str> = r

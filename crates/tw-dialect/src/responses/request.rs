@@ -133,6 +133,14 @@ pub fn decode_request(
         top_p: f64_of(v, "top_p"),
         parallel_tool_calls: v.get("parallel_tool_calls").and_then(Value::as_bool),
         stream: v.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        prompt_cache_key: str_of(v, "prompt_cache_key")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        prompt_cache_retention: str_of(v, "prompt_cache_retention")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     if let Some(i) = str_of(v, "instructions").filter(|i| !i.is_empty()) {
@@ -149,6 +157,9 @@ pub fn decode_request(
     for t in arr_of(v, "tools") {
         cx.tool(t, None, "tools");
     }
+    // 顶层静态 tools 的 namespace 说明暂存到开头，待所有开头 developer/system 消息解码后再
+    // 统一追加进顶层 r.system，保持原有的静态系统提示顺序不变
+    let mut leading_notes = std::mem::take(&mut cx.tools.notes);
     match v.get("input") {
         Some(Value::String(s)) if !s.is_empty() => r.messages.push(Message {
             role: Role::User,
@@ -156,7 +167,7 @@ pub fn decode_request(
         }),
         Some(Value::Array(items)) => {
             for item in items {
-                cx.item(item, &mut r)?;
+                cx.item(item, &mut r, &mut leading_notes)?;
             }
         }
         _ => {}
@@ -169,6 +180,9 @@ pub fn decode_request(
         compaction,
     } = cx;
     r.tools = tools.tools;
+    for (ns, note) in leading_notes {
+        r.system.push(format_namespace_note(&ns, &note));
+    }
     // 要压缩前文：历史、工具、推理设置都不动（和上一轮同一个开头，提示缓存照样命中），
     // 末尾请上游写摘要
     if compaction {
@@ -176,15 +190,6 @@ pub fn decode_request(
         r.messages.push(Message {
             role: Role::User,
             parts: vec![Part::Text(crate::compaction::INSTRUCTION.to_string())],
-        });
-    }
-    // namespace 的说明（MCP 服务器的使用说明就写在这里）：别家的工具没有 namespace，
-    // 写进系统提示，模型照样看得到
-    for (ns, note) in tools.notes {
-        r.system.push(if ns == DEFAULT_NAMESPACE {
-            note
-        } else {
-            format!("Tools whose names start with {ns} belong to the {ns} namespace:\n{note}")
         });
     }
 
@@ -454,7 +459,12 @@ impl Ctx<'_> {
         vec![flat]
     }
 
-    fn item(&mut self, item: &Value, r: &mut Request) -> Result<(), Rejection> {
+    fn item(
+        &mut self,
+        item: &Value,
+        r: &mut Request,
+        leading_notes: &mut Vec<(String, String)>,
+    ) -> Result<(), Rejection> {
         let kind = str_of(item, "type").unwrap_or("message");
         let push = |r: &mut Request, role, part| {
             r.messages.push(Message {
@@ -486,6 +496,18 @@ impl Ctx<'_> {
             "additional_tools" => {
                 for t in arr_of(item, "tools") {
                     self.tool(t, None, "input.additional_tools.tools");
+                }
+                // 对话开头出现的 additional_tools 仍归入顶层 system（排在开头指令之后）；
+                // 对话中途动态出现的 namespace 说明改用 system_turn 留在原位，避免改动顶层 system 破坏整段前缀缓存
+                for (ns, note) in std::mem::take(&mut self.tools.notes) {
+                    if r.messages.is_empty() {
+                        match leading_notes.iter_mut().find(|(k, _)| k == &ns) {
+                            Some((_, prev)) => *prev = note,
+                            None => leading_notes.push((ns, note)),
+                        }
+                    } else {
+                        system_turn(r, format_namespace_note(&ns, &note));
+                    }
                 }
             }
             "agent_message" => {
@@ -585,7 +607,8 @@ impl Ctx<'_> {
                 ),
                 None => self.dropped.path("input.tool_search_call"),
             },
-            // 搜到的工具从此可以调用：加进工具列表。结果里写上它们在上游那边叫什么
+            // 搜到的工具从此可以调用：加进工具列表。结果里写上它们在上游那边叫什么；
+            // 搜到的 namespace 说明紧跟工具结果之后留在原位，绝不回插顶层 system 破坏前缀缓存
             "tool_search_output" => {
                 let names: Vec<String> = arr_of(item, "tools")
                     .iter()
@@ -606,6 +629,16 @@ impl Ctx<'_> {
                             is_error: false,
                         }),
                     );
+                }
+                for (ns, note) in std::mem::take(&mut self.tools.notes) {
+                    if r.messages.is_empty() {
+                        match leading_notes.iter_mut().find(|(k, _)| k == &ns) {
+                            Some((_, prev)) => *prev = note,
+                            None => leading_notes.push((ns, note)),
+                        }
+                    } else {
+                        system_turn(r, format_namespace_note(&ns, &note));
+                    }
                 }
             }
             "configuration_update" => {
@@ -679,6 +712,15 @@ impl Ctx<'_> {
             other => self.dropped.path(format!("input.{other}")),
         }
         Ok(())
+    }
+}
+
+/// 将 namespace 说明格式化成面向模型的文字：默认 namespace 原文输出，其余注明前缀归属。
+fn format_namespace_note(ns: &str, note: &str) -> String {
+    if ns == DEFAULT_NAMESPACE {
+        note.to_string()
+    } else {
+        format!("Tools whose names start with {ns} belong to the {ns} namespace:\n{note}")
     }
 }
 
@@ -998,6 +1040,16 @@ pub fn encode_request(r: &Request, _t: &Target, dropped: &mut Dropped) -> Value 
 
     // 不让 OpenAI 保存这次对话：转换过来的请求本来就带着完整的上下文
     out.insert("store".into(), json!(false));
+    if let Some(key) = r.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
+        out.insert("prompt_cache_key".into(), json!(key));
+    }
+    if let Some(retention) = r
+        .prompt_cache_retention
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("prompt_cache_retention".into(), json!(retention));
+    }
     if r.stream {
         out.insert("stream".into(), json!(true));
     }
@@ -1297,15 +1349,25 @@ mod tests {
             ))
         );
         assert_eq!(shape.tool_search.as_deref(), Some("tool_search"));
-        // MCP 服务器的说明进系统提示；Codex 自己填的套话不进
+        // 开头声明的 MCP 服务器说明进顶层系统提示；对话中途 tool_search_output 发现的
+        // namespace 说明留在原位（Role::System），绝不回插顶层 system 破坏前缀缓存；套话不进
         assert_eq!(
             r.system,
             [
                 "You are Codex.",
-                "Tools whose names start with mcp__codex_apps__calendar belong to the mcp__codex_apps__calendar namespace:\nPlan events.",
-                "Tools whose names start with mcp__codex_apps__drive belong to the mcp__codex_apps__drive namespace:\nFiles in Drive."
+                "Tools whose names start with mcp__codex_apps__calendar belong to the mcp__codex_apps__calendar namespace:\nPlan events."
             ]
         );
+        assert!(r.messages.iter().any(|m| {
+            m.role == Role::System
+                && m.parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        Part::Text(t)
+                            if t == "Tools whose names start with mcp__codex_apps__drive belong to the mcp__codex_apps__drive namespace:\nFiles in Drive."
+                    )
+                })
+        }));
         // 对话中途改成了 high：盖过顶层开头那一档
         assert_eq!(r.reasoning.as_ref().unwrap().effort, Some(Effort::High));
         assert_eq!(r.verbosity, Some(Verbosity::Low));

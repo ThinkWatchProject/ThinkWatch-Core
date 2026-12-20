@@ -637,7 +637,8 @@ fn messages(msgs: &[Message], cache: &[CachePoint], dropped: &mut Dropped) -> Ve
                 })),
                 Part::ToolResult(res) => results.push(tool_result(res, dropped)),
             }
-            // 断点标在这一块转出来的那个块上。思考块不能标（Anthropic 不许）
+            // 断点标在这一块转出来的那个块上。思考块不能标（Anthropic 不许），
+            // 若当前块是思考块则尝试落到本消息内最近一个可标块上，且不将已有 1h 断点降级为 5m
             if let Some(ttl) = CacheAfter::find(
                 cache,
                 CacheAfter::Part {
@@ -645,17 +646,32 @@ fn messages(msgs: &[Message], cache: &[CachePoint], dropped: &mut Dropped) -> Ve
                     part: j,
                 },
             ) {
-                let block = if results.len() > before.0 {
+                let candidate = if results.len() > before.0 {
                     results.last_mut()
                 } else if others.len() > before.1 {
                     others.last_mut()
                 } else {
                     None
                 };
-                if let Some(b) = block
-                    && !matches!(str_of(b, "type"), Some("thinking" | "redacted_thinking"))
-                {
-                    b["cache_control"] = cache_control(ttl);
+                let target = match candidate {
+                    Some(b)
+                        if !matches!(str_of(b, "type"), Some("thinking" | "redacted_thinking")) =>
+                    {
+                        Some(b)
+                    }
+                    _ => others
+                        .iter_mut()
+                        .rev()
+                        .find(|b| {
+                            !matches!(str_of(b, "type"), Some("thinking" | "redacted_thinking"))
+                        })
+                        .or_else(|| results.last_mut()),
+                };
+                if let Some(b) = target {
+                    let already_long = cache_ttl(b) == Some(CacheTtl::Long);
+                    if !already_long || ttl == CacheTtl::Long {
+                        b["cache_control"] = cache_control(ttl);
+                    }
                 }
             }
         }
