@@ -3324,6 +3324,11 @@ async fn send(
         Some(z) => (z, Some("zstd")),
         None => (body, None),
     };
+    // 发往 ChatGPT 后端时，若客户端请求头未携带合法会话 ID，则提前从明文请求体提取
+    // `prompt_cache_key` 供 `identity_headers` 锚定同一段对话缓存，避免每次随机生成 UUID
+    let chatgpt_cache_key = (chatgpt && crate::chatgpt::session_from_headers(headers).is_none())
+        .then(|| forward::client_prompt_cache_key(&plain))
+        .flatten();
     let build = |upstream_headers: &[(String, String)]| {
         let mut req = http.request(method.clone(), &url);
         // 从客户端取的：只有这种上游的协议要的那几个（白名单，见 `egress` 模块）
@@ -3357,7 +3362,11 @@ async fn send(
         if chatgpt {
             req = forward::apply_headers(
                 req,
-                &crate::chatgpt::identity_headers(headers, upstream_headers),
+                &crate::chatgpt::identity_headers(
+                    headers,
+                    upstream_headers,
+                    chatgpt_cache_key.as_deref(),
+                ),
             );
         }
         if let Some(e) = encoding {

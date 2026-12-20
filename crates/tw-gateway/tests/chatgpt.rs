@@ -457,6 +457,34 @@ async fn a_codex_cli_request_reaches_the_backend_as_thinkwatch() {
 }
 
 #[tokio::test]
+async fn a_responses_request_without_session_header_reuses_prompt_cache_key_as_session_id() {
+    let tokens = Arc::new(TokenServer::default());
+    let token_url = start_token_server(tokens.clone()).await;
+    let backend = Arc::new(Backend::default());
+    let base = start_backend(backend.clone()).await;
+    let (gw, _, _rx) = start_gateway(chatgpt_provider(&base, &token_url)).await;
+
+    // 模拟经由未透传会话头的中转或标准 OpenAI Responses SDK 发来的请求：无 session-id 头，
+    // 仅请求体携带 prompt_cache_key，发往 ChatGPT 后端时必须沿用它作为稳定的 session-id 头
+    let (status, _, body) = post_json(
+        gw,
+        "/v1/responses",
+        &[("authorization", "Bearer tw-k")],
+        codex_request(true),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let seen = backend.seen.lock().unwrap().clone();
+    let (_, headers, _) = &seen[0];
+    assert_eq!(
+        headers.get("session-id").and_then(|v| v.to_str().ok()),
+        Some("conv-1"),
+        "无会话请求头时应使用 prompt_cache_key 稳定锚定 Codex 后端缓存"
+    );
+}
+
+#[tokio::test]
 async fn claude_code_reaches_the_codex_backend_without_its_own_headers() {
     let tokens = Arc::new(TokenServer::default());
     let token_url = start_token_server(tokens.clone()).await;

@@ -144,21 +144,42 @@ pub fn force_stream(body: Vec<u8>) -> Vec<u8> {
     serde_json::to_vec(&v).unwrap_or(body)
 }
 
+/// 校验并规整可用作 Codex 后端 `session-id` 的会话标识：非空、长度不超 128、不含控制字符
+fn valid_session(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty() && s.len() <= 128 && s.chars().all(|c| !c.is_control())).then(|| s.to_string())
+}
+
+/// 从客户端请求头里取出合法的会话 ID，供 `identity_headers` 与发送路径共享同一套判定
+pub(crate) fn session_from_headers(client: &axum::http::HeaderMap) -> Option<String> {
+    [
+        "session-id",
+        "session_id",
+        "x-session-id",
+        "conversation_id",
+    ]
+    .iter()
+    .find_map(|k| {
+        client
+            .get(*k)
+            .and_then(|v| v.to_str().ok())
+            .and_then(valid_session)
+    })
+}
+
 /// 发给 Codex 后端的身份头，加在配置的请求头之后。
 ///
-/// - `session-id`：客户端带着会话 ID 就沿用（Codex CLI 会带），同一段对话落在后端同一处，
-///   prompt cache 才命中得上；没有就每个请求新起一个
+/// - `session-id`：优先沿用客户端请求头里的会话 ID，其次沿用请求体里的 `prompt_cache_key`
+///   （经由中转网关或标准 Responses SDK 调用时请求头可能未带会话头），同一段对话落在后端
+///   同一处，prompt cache 才命中得上；两者都没有时才每个请求新起一个
 /// - 数据驻留：从 access token 里读，账号要求时才带
 pub fn identity_headers(
     client: &axum::http::HeaderMap,
     upstream: &[(String, String)],
+    prompt_cache_key: Option<&str>,
 ) -> Vec<(String, String)> {
-    let session = ["session-id", "session_id"]
-        .iter()
-        .find_map(|k| client.get(*k))
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .map(str::to_string)
+    let session = session_from_headers(client)
+        .or_else(|| prompt_cache_key.and_then(valid_session))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut out = vec![
         ("originator".to_string(), crate::ORIGINATOR.to_string()),
@@ -550,15 +571,47 @@ mod tests {
             "https://api.openai.com/auth": {"chatgpt_compute_residency": "eu"}
         }));
         let upstream = vec![("authorization".to_string(), format!("Bearer {token}"))];
-        let h = identity_headers(&client, &upstream);
+        let h = identity_headers(&client, &upstream, Some("cache-key-ignored"));
         let get = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("originator"), Some("thinkwatch"));
         assert!(get("user-agent").unwrap().starts_with("thinkwatch/"));
         assert_eq!(get("session-id"), Some("conv-42"));
         assert_eq!(get(RESIDENCY_HEADER), Some("eu"));
 
-        // 没有会话 ID 就新起一个；不要求驻留就不带那个头
-        let plain = identity_headers(&axum::http::HeaderMap::new(), &[]);
+        // 请求头没带会话 ID 时，用请求体的 prompt_cache_key 锚定同一段对话缓存
+        let from_cache_key =
+            identity_headers(&axum::http::HeaderMap::new(), &[], Some("  cache-99  "));
+        assert_eq!(
+            from_cache_key
+                .iter()
+                .find(|(n, _)| n == "session-id")
+                .map(|(_, v)| v.as_str()),
+            Some("cache-99")
+        );
+
+        // 也支持 x-session-id 与 conversation_id，且拒绝控制字符
+        let mut alt = axum::http::HeaderMap::new();
+        alt.insert("x-session-id", "x-sess-7".parse().unwrap());
+        let from_alt = identity_headers(&alt, &[], Some("cache-99"));
+        assert_eq!(
+            from_alt
+                .iter()
+                .find(|(n, _)| n == "session-id")
+                .map(|(_, v)| v.as_str()),
+            Some("x-sess-7")
+        );
+
+        let bad_key = identity_headers(&axum::http::HeaderMap::new(), &[], Some("bad\nkey"));
+        assert_ne!(
+            bad_key
+                .iter()
+                .find(|(n, _)| n == "session-id")
+                .map(|(_, v)| v.as_str()),
+            Some("bad\nkey")
+        );
+
+        // 没有会话 ID 也没有 prompt_cache_key 就新起一个；不要求驻留就不带那个头
+        let plain = identity_headers(&axum::http::HeaderMap::new(), &[], None);
         assert!(
             plain
                 .iter()

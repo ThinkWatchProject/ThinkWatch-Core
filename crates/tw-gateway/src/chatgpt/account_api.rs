@@ -16,7 +16,7 @@ pub async fn send(
     body: Option<&Value>,
 ) -> Result<reqwest::Response, Msg> {
     let identity: Vec<(String, String)> =
-        super::identity_headers(&axum::http::HeaderMap::new(), headers)
+        super::identity_headers(&axum::http::HeaderMap::new(), headers, None)
             .into_iter()
             .filter(|(k, _)| k != "accept" && k != "session-id")
             .collect();
