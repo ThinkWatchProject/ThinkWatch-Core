@@ -132,6 +132,43 @@ pub fn notes(items: &Value) -> Vec<Seal> {
         .collect()
 }
 
+/// 检查除顶层 `encrypted_content` 之外的其他字段是否包含嵌套密文。
+fn has_other_nested_seal(item: &Value) -> bool {
+    item.as_object().is_none_or(|fields| {
+        fields
+            .iter()
+            .any(|(k, v)| k != "encrypted_content" && has_nested_seal(v))
+    })
+}
+
+/// 判断一条 Responses 输入项是否为可安全剥离的顶层加密推理项。
+pub fn is_portable_reasoning(item: &Value) -> bool {
+    if !is(item, "reasoning") {
+        return false;
+    }
+    let Some(enc) = item.get("encrypted_content").and_then(Value::as_str) else {
+        return false;
+    };
+    !enc.is_empty() && !enc.starts_with(tw_dialect::ir::CARRIED) && !has_other_nested_seal(item)
+}
+
+/// 提取 Responses 请求中可安全剥离的顶层加密推理指纹。
+/// 只要输入中除推理项外还存在其他可重放内容，即便同时混有不可剥离密文，
+/// 这些顶层推理项仍可按归属安全剥离。
+pub fn portable_reasoning(body: &Value) -> Vec<Seal> {
+    let Some(items) = body["input"].as_array() else {
+        return Vec::new();
+    };
+    if !items.iter().any(|item| !is(item, "reasoning")) {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter(|item| is_portable_reasoning(item))
+        .filter_map(|item| item["encrypted_content"].as_str().map(seal))
+        .collect()
+}
+
 pub fn responses_history(body: &Value) -> ResponsesHistory {
     use tw_dialect::sealed::Sealed;
     if ["previous_response_id", "conversation", "prompt"]
@@ -150,18 +187,11 @@ pub fn responses_history(body: &Value) -> ResponsesHistory {
             let ids = notes(&body["input"]);
             let replayable = !ids.is_empty()
                 && body["input"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| item["type"] != "reasoning")
+                    items.iter().any(|item| !is(item, "reasoning"))
                         && items
                             .iter()
-                            .filter(|item| item["type"] == "reasoning")
-                            .all(|item| {
-                                // A nested encrypted field may carry something other than notes.
-                                item.as_object().is_some_and(|fields| {
-                                    fields.iter().all(|(k, v)| {
-                                        k == "encrypted_content" || !has_nested_seal(v)
-                                    })
-                                })
-                            })
+                            .filter(|item| is(item, "reasoning"))
+                            .all(|item| !has_other_nested_seal(item))
                 });
             if replayable {
                 ResponsesHistory::Reasoning(ids)
@@ -210,14 +240,12 @@ pub fn strip(
         Dialect::Responses => {
             let items = v.get_mut("input")?.as_array_mut()?;
             items.retain(|it| {
+                if !is_portable_reasoning(it) {
+                    return true;
+                }
                 match it
                     .get("encrypted_content")
                     .and_then(Value::as_str)
-                    .filter(|e| {
-                        !e.is_empty()
-                            && !e.starts_with(tw_dialect::ir::CARRIED)
-                            && is(it, "reasoning")
-                    })
                     .and_then(drop)
                 {
                     Some(seal) => {
@@ -334,6 +362,45 @@ mod tests {
         }
         body["previous_response_id"] = json!("resp_a");
         assert_eq!(responses_history(&body), ResponsesHistory::Bound);
+    }
+
+    #[test]
+    fn mixed_bound_body_still_strips_only_portable_reasoning() {
+        let user = json!({"role": "user", "content": "continue"});
+        let old_note = json!({"type": "reasoning", "encrypted_content": "gAAAA-old"});
+        let own_note = json!({"type": "reasoning", "encrypted_content": "gAAAA-own"});
+        let nested_note = json!({
+            "type": "reasoning",
+            "encrypted_content": "gAAAA-outer",
+            "extra": {"encrypted_content": "gAAAA-inner"}
+        });
+        let agent = json!({
+            "type": "agent_message",
+            "author": "/root",
+            "recipient": "/root/worker",
+            "content": [{"type": "encrypted_content", "encrypted_content": "gAAAA-agent"}]
+        });
+        let body = json!({"input": [user, old_note, own_note, nested_note, agent]});
+
+        // 虽含不可剥离的 agent_message，仍能精确识别出两个顶层可剥离推理，跳过带嵌套密文的项
+        assert_eq!(
+            portable_reasoning(&body),
+            vec![seal("gAAAA-old"), seal("gAAAA-own")]
+        );
+        let only = HashSet::from([seal("gAAAA-old"), seal("gAAAA-outer")]);
+        let (clean, removed) = strip(
+            Dialect::Responses,
+            &serde_json::to_vec(&body).unwrap(),
+            Some(&only),
+        )
+        .unwrap();
+        assert_eq!(removed, [seal("gAAAA-old")]);
+        let clean: Value = serde_json::from_slice(&clean).unwrap();
+        let items = clean["input"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[1], own_note);
+        assert_eq!(items[2], nested_note);
+        assert_eq!(items[3], agent);
     }
 
     #[test]

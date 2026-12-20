@@ -21,11 +21,30 @@ fn hash(value: impl AsRef<[u8]>) -> Fingerprint {
     *blake3::hash(value.as_ref()).as_bytes()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HexFp(Fingerprint);
+
+impl serde::Serialize for HexFp {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(blake3::Hash::from(self.0).to_hex().as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HexFp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        blake3::Hash::from_hex(&s)
+            .map(|h| Self(*h.as_bytes()))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ClientRoute {
     pub key: Fingerprint,
     shape: Fingerprint,
     pub revision: u64,
+    cut_at: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -49,6 +68,7 @@ impl Routing {
         previous: Option<&Runtime>,
         oauth: Option<&crate::oauth::Cache>,
     ) -> Self {
+        let now = crate::server::now_ms();
         let revision = previous.map_or(0, |rt| rt.routing.revision + 1);
         let mut known = HashMap::new();
         if let Some(rt) = previous {
@@ -146,16 +166,21 @@ impl Routing {
                     ))
                     .expect("routing configuration serializes"),
                 );
-                let revision = previous
+                let (revision, cut_at) = match previous
                     .and_then(|rt| rt.routing.client(&client.name))
-                    .filter(|old| old.key == key && old.shape == shape)
-                    .map_or(revision, |old| old.revision);
+                {
+                    Some(old) if old.key == key && old.shape == shape => (old.revision, old.cut_at),
+                    Some(_) => (revision, Some(now)),
+                    None if previous.is_some() => (revision, Some(now)),
+                    None => (revision, None),
+                };
                 (
                     client.name.clone(),
                     ClientRoute {
                         key,
                         shape,
                         revision,
+                        cut_at,
                     },
                 )
             })
@@ -294,7 +319,8 @@ impl Required {
         if dialect != Dialect::Responses {
             return None;
         }
-        let mut artifacts = Vec::new();
+        let mut bound_artifacts = Vec::new();
+        let mut reasoning_artifacts = Vec::new();
         let mut unknown = false;
         let mut stored = false;
         for name in ["previous_response_id", "conversation", "prompt"] {
@@ -311,7 +337,7 @@ impl Required {
                 } else {
                     name
                 };
-                artifacts.push(artifact(namespace, id));
+                bound_artifacts.push(artifact(namespace, id));
             } else {
                 unknown = true;
             }
@@ -321,12 +347,19 @@ impl Required {
                 if item["type"] == "item_reference" {
                     stored = true;
                     if let Some(id) = item["id"].as_str() {
-                        artifacts.push(artifact("item", id));
+                        bound_artifacts.push(artifact("item", id));
                     } else {
                         unknown = true;
                     }
                 }
-                ciphertext(item, &mut artifacts);
+                // 可安全剥离的顶层推理项单独收集，避免与不可剥离密文混在一起造成连坐误杀。
+                if crate::seal::is_portable_reasoning(item) {
+                    if let Some(s) = item["encrypted_content"].as_str() {
+                        reasoning_artifacts.push(artifact("ciphertext", s));
+                    }
+                } else {
+                    ciphertext(item, &mut bound_artifacts);
+                }
             }
         }
         let kind = match (stored, tw_dialect::sealed::sealed(body)) {
@@ -340,20 +373,24 @@ impl Required {
                 crate::seal::responses_history(body),
                 crate::seal::ResponsesHistory::Reasoning(_)
             );
+        // 仅含推理时保留全部推理指纹；含不可剥离内容或服务端存储引用时，只硬校验不可剥离产物，
+        // 顶层可剥离的旧账号推理交由发送前剥离处理。
+        if matches!(kind, Kind::Reasoning) {
+            bound_artifacts.extend(reasoning_artifacts);
+        }
         Some(Self {
             kind,
             portable,
-            artifacts,
+            artifacts: bound_artifacts,
             unknown,
         })
     }
 }
 
 fn reasoning(item: &Value) -> Option<&str> {
-    (item["type"] == "reasoning").then_some(())?;
-    item["encrypted_content"]
-        .as_str()
-        .filter(|s| !s.is_empty() && !s.starts_with(tw_dialect::ir::CARRIED))
+    crate::seal::is_portable_reasoning(item)
+        .then(|| item["encrypted_content"].as_str())
+        .flatten()
 }
 
 fn anthropic_block(block: &Value, out: &mut Vec<Fingerprint>) {
@@ -394,48 +431,81 @@ fn ciphertext(value: &Value, out: &mut Vec<Fingerprint>) {
 }
 
 const CAP: usize = 65_536;
-const SNAPSHOT_LIMIT: usize = 4096;
+const SNAPSHOT_LIMIT: usize = 16_384;
+const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const KEEP_MS: u64 = crate::affinity::SEALED_KEEP_MS;
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
 struct Origin {
     account: Option<Fingerprint>,
     at: u64,
+    /// 标记是否为上游密文或签名产物；容量受限时优先于普通存储 ID 保留
+    sealed: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct History {
     entries: Mutex<HashMap<(Fingerprint, Fingerprint), Origin>>,
-    inherited_cuts: Mutex<HashSet<Fingerprint>>,
+    inherited_cuts: Mutex<HashMap<Fingerprint, u64>>,
     disk: Mutex<Option<(PathBuf, RouteSnapshot)>>,
     save_queued: AtomicBool,
 }
 
-type RouteSnapshot = Vec<(Fingerprint, Fingerprint, bool)>;
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RouteRecord {
+    key: HexFp,
+    shape: HexFp,
+    cut_at: Option<u64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OriginRecord {
+    key: HexFp,
+    id: HexFp,
+    account: Option<HexFp>,
+    at: u64,
+    sealed: bool,
+}
+
+type RouteSnapshot = Vec<RouteRecord>;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
     routes: RouteSnapshot,
-    origins: Vec<(Fingerprint, Fingerprint, Origin)>,
+    origins: Vec<OriginRecord>,
 }
 
 impl History {
+    fn cut_at(&self, route: &ClientRoute, now: u64) -> Option<u64> {
+        let inherited = self
+            .inherited_cuts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&route.key)
+            .copied();
+        [route.cut_at, inherited]
+            .into_iter()
+            .flatten()
+            .max()
+            .filter(|at| now.saturating_sub(*at) < KEEP_MS)
+    }
+
     pub fn strict(&self, route: &ClientRoute) -> bool {
-        route.revision != 0
-            || self
-                .inherited_cuts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .contains(&route.key)
+        self.cut_at(route, crate::server::now_ms()).is_some()
     }
 
     fn routes(&self, routing: &Routing) -> RouteSnapshot {
+        let now = crate::server::now_ms();
         let mut routes: RouteSnapshot = routing
             .clients
             .values()
-            .map(|route| (route.key, route.shape, self.strict(route)))
+            .map(|route| RouteRecord {
+                key: HexFp(route.key),
+                shape: HexFp(route.shape),
+                cut_at: self.cut_at(route, now),
+            })
             .collect();
-        routes.sort_unstable_by_key(|(key, _, _)| *key);
+        routes.sort_unstable_by_key(|r| r.key.0);
         routes
     }
 
@@ -453,18 +523,29 @@ impl History {
             .filter(|(_, origin)| now.saturating_sub(origin.at) < KEEP_MS)
             .map(|((key, id), origin)| (*key, *id, *origin))
             .collect();
-        origins.sort_unstable_by_key(|(_, _, origin)| std::cmp::Reverse(origin.at));
+        // 优先保留密文/签名类产物，再按最近活跃时间倒序截断
+        origins
+            .sort_unstable_by_key(|(_, _, origin)| std::cmp::Reverse((origin.sealed, origin.at)));
         origins.truncate(SNAPSHOT_LIMIT);
+        let origins = origins
+            .into_iter()
+            .map(|(key, id, origin)| OriginRecord {
+                key: HexFp(key),
+                id: HexFp(id),
+                account: origin.account.map(HexFp),
+                at: origin.at,
+                sealed: origin.sealed,
+            })
+            .collect();
         Snapshot { routes, origins }
     }
 
-    /// Keep enough proof to enforce a cut across a restart. The file contains
-    /// fingerprints only and is written atomically when routes change.
+    /// 跨重启保存路由变更窗口与密文归属指纹；仅保存哈希指纹，变更时原子落盘。
     pub fn set_dir(&self, dir: &Path, routing: &Routing) {
         let path = dir.join("route-history.json");
         let saved: Option<Snapshot> = std::fs::metadata(&path)
             .ok()
-            .filter(|m| m.len() <= 4 * 1024 * 1024)
+            .filter(|m| m.len() <= MAX_SNAPSHOT_BYTES)
             .and_then(|_| std::fs::read(&path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         if let Some(snapshot) = saved {
@@ -476,7 +557,7 @@ impl History {
 
     pub fn sync_routing(&self, routing: &Routing) {
         let routes = self.routes(routing);
-        // The safe-mode fallback has no authenticated clients.
+        // 安全模式回退时没有已认证客户端。
         if routes.is_empty() {
             return;
         }
@@ -505,8 +586,7 @@ impl History {
         }
     }
 
-    // Output can arrive every few milliseconds. Group the writes and keep all
-    // file I/O off the response path.
+    // 响应事件可能每隔几毫秒就到达一次；合并写盘并把文件 I/O 移出响应路径。
     fn queue_save(self: &Arc<Self>) {
         if self.save_queued.load(Ordering::Acquire)
             || self
@@ -534,44 +614,61 @@ impl History {
     }
 
     pub fn import(&self, routing: &Routing, snapshot: Snapshot) {
+        let now = crate::server::now_ms();
         let shapes: HashMap<_, _> = routing
             .clients
             .values()
             .map(|route| (route.key, route.shape))
             .collect();
-        self.inherited_cuts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .extend(
-                snapshot
-                    .routes
-                    .into_iter()
-                    .filter_map(|(key, shape, strict)| {
-                        shapes
-                            .get(&key)
-                            .is_some_and(|current| strict || *current != shape)
-                            .then_some(key)
-                    }),
-            );
+        {
+            let mut cuts = self
+                .inherited_cuts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            cuts.retain(|_, at| now.saturating_sub(*at) < KEEP_MS);
+            for record in snapshot.routes {
+                let Some(current) = shapes.get(&record.key.0) else {
+                    continue;
+                };
+                let cut = if *current != record.shape.0 {
+                    Some(now)
+                } else {
+                    record.cut_at.filter(|at| now.saturating_sub(*at) < KEEP_MS)
+                };
+                if let Some(at) = cut {
+                    cuts.entry(record.key.0)
+                        .and_modify(|old| *old = (*old).max(at))
+                        .or_insert(at);
+                }
+            }
+        }
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        for (key, id, imported) in snapshot.origins.into_iter().take(SNAPSHOT_LIMIT) {
-            if entries.len() >= CAP {
+        for rec in snapshot.origins.into_iter().take(SNAPSHOT_LIMIT) {
+            if now.saturating_sub(rec.at) >= KEEP_MS {
+                continue;
+            }
+            if entries.len() >= CAP && !entries.contains_key(&(rec.key.0, rec.id.0)) {
                 break;
             }
+            let imported = Origin {
+                account: rec.account.map(|a| a.0),
+                at: rec.at,
+                sealed: rec.sealed,
+            };
             entries
-                .entry((key, id))
+                .entry((rec.key.0, rec.id.0))
                 .and_modify(|origin| {
                     if origin.account != imported.account {
                         origin.account = None;
                     }
                     origin.at = origin.at.max(imported.at);
+                    origin.sealed |= imported.sealed;
                 })
                 .or_insert(imported);
         }
     }
 
-    // Consult the same provenance as the hard history check, separately
-    // for each item: a resumed session can contain notes from many accounts.
+    // 与硬校验复用同一份归属记录，按条目分别判断：续接会话可能混有多个账号的推理笔记。
     pub fn foreign_reasoning(
         &self,
         body: &Value,
@@ -580,18 +677,25 @@ impl History {
         omit_unknown: bool,
     ) -> HashSet<crate::seal::Seal> {
         let now = crate::server::now_ms();
-        let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         body["input"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(reasoning)
-            .filter(|s| {
-                entries
-                    .get(&(key, artifact("ciphertext", s)))
-                    .filter(|o| now.saturating_sub(o.at) < KEEP_MS)
-                    .map_or(omit_unknown, |o| o.account != Some(account))
-            })
+            .filter(
+                |s| match entries.get_mut(&(key, artifact("ciphertext", s))) {
+                    Some(o) if now.saturating_sub(o.at) < KEEP_MS => {
+                        if o.account == Some(account) {
+                            o.at = o.at.max(now);
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    _ => omit_unknown,
+                },
+            )
             .map(crate::seal::seal)
             .collect()
     }
@@ -604,7 +708,7 @@ impl History {
         strict: bool,
     ) -> Result<(), GatewayError> {
         let now = crate::server::now_ms();
-        let entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let readable = (!strict || !required.unknown)
             && required.artifacts.iter().all(|id| {
                 entries
@@ -613,6 +717,12 @@ impl History {
                     .map_or(!strict, |origin| origin.account == Some(account))
             });
         if readable {
+            // 命中已验证产物时刷新活跃时间戳，防止长会话的压缩摘要或多代理密文被淘汰。
+            for id in &required.artifacts {
+                if let Some(origin) = entries.get_mut(&(key, *id)) {
+                    origin.at = origin.at.max(now);
+                }
+            }
             Ok(())
         } else {
             Err(required.kind.conflict())
@@ -638,7 +748,7 @@ impl History {
         self: &Arc<Self>,
         key: Fingerprint,
         account: Fingerprint,
-        artifacts: Vec<Fingerprint>,
+        artifacts: Vec<(Fingerprint, bool)>,
     ) {
         if artifacts.is_empty() {
             return;
@@ -649,13 +759,15 @@ impl History {
             entries.retain(|_, origin| now.saturating_sub(origin.at) < KEEP_MS);
             if entries.len() + artifacts.len() > CAP {
                 let mut newest: Vec<_> = entries.drain().collect();
-                newest.sort_unstable_by_key(|(_, origin)| std::cmp::Reverse(origin.at));
+                newest.sort_unstable_by_key(|(_, origin)| {
+                    std::cmp::Reverse((origin.sealed, origin.at))
+                });
                 entries.extend(newest.into_iter().take(CAP / 2));
             }
         }
         use std::collections::hash_map::Entry;
         let mut changed = false;
-        for id in artifacts {
+        for (id, sealed) in artifacts {
             if entries.len() >= CAP && !entries.contains_key(&(key, id)) {
                 break;
             }
@@ -666,12 +778,17 @@ impl History {
                         origin.account = None;
                         changed = true;
                     }
-                    origin.at = now;
+                    if sealed && !origin.sealed {
+                        origin.sealed = true;
+                        changed = true;
+                    }
+                    origin.at = origin.at.max(now);
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(Origin {
                         account: Some(account),
                         at: now,
+                        sealed,
                     });
                     changed = true;
                 }
@@ -684,12 +801,11 @@ impl History {
     }
 }
 
-fn output_response(response: &Value, out: &mut Vec<Fingerprint>) {
+fn output_response(response: &Value, out: &mut Vec<(Fingerprint, bool)>) {
     if let Some(id) = response["id"].as_str() {
-        out.push(artifact("response", id));
+        out.push((artifact("response", id), false));
     }
-    // A response's own ID and output were issued here. Any echoed conversation
-    // reference is already an input dependency and is left out of this record.
+    // 响应自身的 ID 与输出由当前上游签发；回显的 conversation 属于输入依赖，不计入此处。
     if let Some(items) = response["output"].as_array() {
         for item in items {
             output_item(item, out);
@@ -697,11 +813,45 @@ fn output_response(response: &Value, out: &mut Vec<Fingerprint>) {
     }
 }
 
-fn output_item(item: &Value, out: &mut Vec<Fingerprint>) {
+fn output_item(item: &Value, out: &mut Vec<(Fingerprint, bool)>) {
     if let Some(id) = item["id"].as_str() {
-        out.push(artifact("item", id));
+        out.push((artifact("item", id), false));
     }
-    ciphertext(item, out);
+    let mut sealed = Vec::new();
+    ciphertext(item, &mut sealed);
+    collaboration_call_ciphertext(item, &mut sealed);
+    out.extend(sealed.into_iter().map(|id| (id, true)));
+}
+
+/// 提取多代理协作工具调用（如 `collaboration` 命名空间下的 `spawn_agent` / `send_message`）
+/// 参数中上游下发的加密内容。上游将密文放在 `function_call.arguments` 的 JSON 字符串的
+/// `message` 字段里，客户端下一轮会原样放入 `agent_message.content[].encrypted_content`。
+fn collaboration_call_ciphertext(item: &Value, out: &mut Vec<Fingerprint>) {
+    if item["type"].as_str() != Some("function_call") {
+        return;
+    }
+    let is_collaboration = item["namespace"].as_str() == Some("collaboration")
+        || matches!(item["name"].as_str(), Some("spawn_agent" | "send_message"));
+    if !is_collaboration {
+        return;
+    }
+    let parsed: Option<std::borrow::Cow<'_, Value>> = match &item["arguments"] {
+        Value::String(raw) => serde_json::from_str::<Value>(raw)
+            .ok()
+            .map(std::borrow::Cow::Owned),
+        Value::Object(_) => Some(std::borrow::Cow::Borrowed(&item["arguments"])),
+        _ => None,
+    };
+    let Some(args) = parsed else {
+        return;
+    };
+    if let Some(message) = args.get("message").and_then(Value::as_str)
+        && !message.is_empty()
+        && !message.starts_with(tw_dialect::ir::CARRIED)
+    {
+        out.push(artifact("ciphertext", message));
+    }
+    ciphertext(&args, out);
 }
 
 /// Observe Responses output without changing what is sent to the client.
@@ -812,8 +962,11 @@ impl Capture {
             }
             _ => {}
         }
-        self.history
-            .record_artifacts(self.key, self.account, artifacts);
+        self.history.record_artifacts(
+            self.key,
+            self.account,
+            artifacts.into_iter().map(|id| (id, true)).collect(),
+        );
     }
 }
 
@@ -862,5 +1015,194 @@ mod tests {
                 .code,
             "gw.route.history.reasoning"
         );
+    }
+
+    #[test]
+    fn collaboration_tool_call_ciphertext_matches_agent_message_in_strict_mode() {
+        let key = hash("client-key");
+        let owner = hash("account-a");
+        let other = hash("account-b");
+        let history = Arc::new(History::default());
+
+        // 模拟 Astra 原生多代理 spawn_agent / send_message 通过 arguments JSON 字符串下发密文
+        history.record(
+            key,
+            owner,
+            &json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_spawn_1",
+                    "name": "spawn_agent",
+                    "namespace": "collaboration",
+                    "arguments": "{\"task_name\":\"worker\",\"message\":\"gAAAA-spawn-secret\"}"
+                }
+            }),
+        );
+        history.record(
+            key,
+            owner,
+            &json!({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_send_1",
+                    "output": [{
+                        "type": "function_call",
+                        "id": "fc_send_1",
+                        "name": "send_message",
+                        "namespace": "collaboration",
+                        "arguments": "{\"target\":\"/root\",\"message\":\"gAAAA-send-secret\"}"
+                    }]
+                }
+            }),
+        );
+
+        let body = json!({
+            "input": [
+                {
+                    "type": "agent_message",
+                    "author": "/root",
+                    "recipient": "/root/worker",
+                    "content": [
+                        {"type": "input_text", "text": "Message Type: NEW"},
+                        {"type": "encrypted_content", "encrypted_content": "gAAAA-spawn-secret"}
+                    ]
+                },
+                {
+                    "type": "agent_message",
+                    "author": "/root/worker",
+                    "recipient": "/root",
+                    "content": [
+                        {"type": "input_text", "text": "Message Type: MESSAGE"},
+                        {"type": "encrypted_content", "encrypted_content": "gAAAA-send-secret"}
+                    ]
+                }
+            ]
+        });
+        let required = Required::read(Dialect::Responses, &body).unwrap();
+        assert!(!required.portable);
+        assert!(history.check(&required, key, owner, true).is_ok());
+        assert_eq!(
+            history
+                .check(&required, key, other, true)
+                .unwrap_err()
+                .detail
+                .code,
+            "gw.route.history.content"
+        );
+    }
+
+    #[test]
+    fn mixed_foreign_reasoning_does_not_block_valid_bound_content() {
+        let key = hash("client-key");
+        let old_account = hash("account-a");
+        let cur_account = hash("account-b");
+        let history = Arc::new(History::default());
+
+        history.record(
+            key,
+            old_account,
+            &json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "reasoning",
+                    "id": "rs_old",
+                    "encrypted_content": "gAAAA-old-reasoning"
+                }
+            }),
+        );
+        history.record(
+            key,
+            cur_account,
+            &json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_cur",
+                    "name": "spawn_agent",
+                    "namespace": "collaboration",
+                    "arguments": "{\"task_name\":\"sub\",\"message\":\"gAAAA-cur-agent\"}"
+                }
+            }),
+        );
+
+        let body = json!({
+            "input": [
+                {"role": "user", "content": "continue"},
+                {"type": "reasoning", "id": "rs_old", "encrypted_content": "gAAAA-old-reasoning"},
+                {
+                    "type": "agent_message",
+                    "content": [{"type": "encrypted_content", "encrypted_content": "gAAAA-cur-agent"}]
+                }
+            ]
+        });
+        let required = Required::read(Dialect::Responses, &body).unwrap();
+        assert!(!required.portable);
+        assert!(history.check(&required, key, cur_account, true).is_ok());
+        let foreign = history.foreign_reasoning(&body, key, cur_account, true);
+        assert_eq!(
+            foreign,
+            HashSet::from([crate::seal::seal("gAAAA-old-reasoning")])
+        );
+    }
+
+    #[test]
+    fn strict_cut_expires_after_keep_window_and_snapshot_keeps_sealed_entries() {
+        let key = hash("client-key");
+        let account = hash("account-a");
+        let history = Arc::new(History::default());
+        let now = crate::server::now_ms();
+        let expired_route = ClientRoute {
+            key,
+            shape: hash("shape"),
+            revision: 1,
+            cut_at: Some(now.saturating_sub(KEEP_MS + 1000)),
+        };
+        assert!(!history.strict(&expired_route));
+
+        let active_route = ClientRoute {
+            key,
+            shape: hash("shape"),
+            revision: 1,
+            cut_at: Some(now),
+        };
+        assert!(history.strict(&active_route));
+
+        // 注入 1 条较早的密文记录和大量较新的普通 item ID，验证快照截断时优先保留密文且 check 会续命
+        let sealed_id = artifact("ciphertext", "gAAAA-keep-me");
+        {
+            let mut entries = history.entries.lock().unwrap();
+            entries.insert(
+                (key, sealed_id),
+                Origin {
+                    account: Some(account),
+                    at: now.saturating_sub(60_000),
+                    sealed: true,
+                },
+            );
+            for i in 0..(SNAPSHOT_LIMIT + 10) {
+                entries.insert(
+                    (key, artifact("item", &format!("msg_{i}"))),
+                    Origin {
+                        account: Some(account),
+                        at: now,
+                        sealed: false,
+                    },
+                );
+            }
+        }
+        let snap = history.snapshot(Vec::new());
+        assert_eq!(snap.origins.len(), SNAPSHOT_LIMIT);
+        assert!(snap.origins.iter().any(|o| o.id.0 == sealed_id && o.sealed));
+
+        let req = Required {
+            kind: Kind::Content,
+            portable: false,
+            artifacts: vec![sealed_id],
+            unknown: false,
+        };
+        assert!(history.check(&req, key, account, true).is_ok());
+        let refreshed_at = history.entries.lock().unwrap()[&(key, sealed_id)].at;
+        assert!(refreshed_at >= now);
     }
 }
