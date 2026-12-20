@@ -1601,8 +1601,7 @@ async fn admitted(
             serde_json::from_str(&text).map_or(Ok(()), |frame| {
                 naming.check_history(state, &frame)?;
                 let dialect = tw_dialect::ir::Dialect::Responses;
-                if crate::route_switch::Required::read(dialect, &frame).is_some_and(|r| r.portable)
-                {
+                if !crate::seal::portable_reasoning(&frame).is_empty() {
                     let strict = state.route_history.strict(&naming.route)
                         || crate::route_switch::manual(
                             &naming.engine,

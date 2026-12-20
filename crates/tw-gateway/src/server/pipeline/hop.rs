@@ -839,7 +839,7 @@ pub(super) async fn try_upstreams<'a>(
                 }
                 if memchr::memmem::find(&out.body, b"encrypted_content").is_some()
                     && let Ok(value) = serde_json::from_slice(&out.body)
-                    && portable(&value)
+                    && has_portable_reasoning(&value)
                 {
                     let switched = started
                         .turn
@@ -1491,7 +1491,7 @@ pub(super) async fn try_upstreams<'a>(
                 let repairable = !repair_used
                     && wire(req, &out) == Some(tw_dialect::ir::Dialect::Responses)
                     && memchr::memmem::find(&body, b"encrypted_content").is_some()
-                    && serde_json::from_slice(&body).is_ok_and(|v| portable(&v));
+                    && serde_json::from_slice(&body).is_ok_and(|v| has_portable_reasoning(&v));
                 let held = hold.as_ref().is_some_and(|h| {
                     if repairable && matches!(h, Hold::Stream(..)) {
                         return true;
@@ -3076,11 +3076,9 @@ fn wire(req: &Inbound, out: &Outbound) -> Option<tw_dialect::ir::Dialect> {
     out.target.or(req.api.map(|a| a.dialect()))
 }
 
-fn portable(body: &serde_json::Value) -> bool {
-    matches!(
-        crate::seal::responses_history(body),
-        crate::seal::ResponsesHistory::Reasoning(_)
-    )
+/// 请求体中是否包含可安全剥离的顶层加密推理项。
+fn has_portable_reasoning(body: &serde_json::Value) -> bool {
+    !crate::seal::portable_reasoning(body).is_empty()
 }
 
 /// 这一跳要发的请求体，去掉这一家在这段对话里拒过的封存（见 [`crate::seal`]）。
@@ -3204,7 +3202,7 @@ async fn resend_unsealed(
         return Ok(r);
     }
     if wire == tw_dialect::ir::Dialect::Responses
-        && !serde_json::from_slice(resend.body).is_ok_and(|v| portable(&v))
+        && !serde_json::from_slice(resend.body).is_ok_and(|v| has_portable_reasoning(&v))
     {
         return Ok(r);
     }

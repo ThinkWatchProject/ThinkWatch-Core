@@ -55,9 +55,15 @@ async fn account(name: &'static str, in_stream: bool) -> Account {
                     ))
                     .unwrap();
             }
-            let answer = format!(
-                r#"{{"id":"resp_{name}","object":"response","status":"completed","model":"gpt-5","output":[{{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAA-{name}"}},{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"ok"}}]}}],"usage":{{"input_tokens":3000,"input_tokens_details":{{"cached_tokens":2048}},"output_tokens":1,"total_tokens":4}}}}"#
-            );
+            let answer = if body.contains("trigger-collab") {
+                format!(
+                    r#"{{"id":"resp_{name}","object":"response","status":"completed","model":"gpt-5","output":[{{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAA-{name}"}},{{"type":"function_call","id":"fc_collab_{name}","call_id":"call_{name}","name":"spawn_agent","namespace":"collaboration","arguments":"{{\"task_name\":\"worker\",\"message\":\"gAAAA-{name}-agent\"}}"}}],"usage":{{"input_tokens":3000,"input_tokens_details":{{"cached_tokens":2048}},"output_tokens":1,"total_tokens":4}}}}"#
+                )
+            } else {
+                format!(
+                    r#"{{"id":"resp_{name}","object":"response","status":"completed","model":"gpt-5","output":[{{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAA-{name}"}},{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"ok"}}]}}],"usage":{{"input_tokens":3000,"input_tokens_details":{{"cached_tokens":2048}},"output_tokens":1,"total_tokens":4}}}}"#
+                )
+            };
             let answer = if body.contains("warm-cache") {
                 answer
             } else {
@@ -551,4 +557,53 @@ async fn a_restart_after_cutover_keeps_the_current_route_and_history_proof() {
     assert_eq!(b.hits.load(Ordering::SeqCst), 1);
     after.reload(config("甲")).unwrap();
     assert_eq!(ask(gw, &mut rx, body(2, "甲", false)).await.status, 200);
+}
+
+#[tokio::test]
+async fn collaboration_agent_message_survives_strict_history_even_with_foreign_reasoning() {
+    let (a, b) = (account("甲", false).await, account("乙", false).await);
+    let state = tw_gateway::AppState::new(cfg(&[("甲", &a), ("乙", &b)], "甲")).unwrap();
+    let (gw, mut rx) = serve(state.clone()).await;
+
+    // 甲先回答并下发多代理协作密文 gAAAA-甲-agent
+    let first = ask(
+        gw,
+        &mut rx,
+        body(1, "甲", false).replace("第 0 轮", "trigger-collab"),
+    )
+    .await;
+    assert_eq!(served_by(&first), [("甲", AttemptOutcome::Served)]);
+
+    // 切路由到乙，开启严格历史模式
+    state.reload(cfg(&[("甲", &a), ("乙", &b)], "乙")).unwrap();
+
+    // 乙收到请求并下发自己的多代理协作密文 gAAAA-乙-agent
+    let spawn = ask(
+        gw,
+        &mut rx,
+        body(2, "甲", false).replace("第 1 轮", "trigger-collab"),
+    )
+    .await;
+    assert_eq!(served_by(&spawn), [("乙", AttemptOutcome::Served)]);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 1);
+
+    // 1. 纯新子代理仅带乙刚签发的 agent_message 密文：严禁被 409 误杀
+    let pure_subagent = r#"{"model":"gpt-5","store":false,"input":[{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: NEW"},{"type":"encrypted_content","encrypted_content":"gAAAA-乙-agent"}]}]}"#.to_string();
+    let o = ask(gw, &mut rx, pure_subagent).await;
+    assert_eq!(o.status, 200, "{}", o.reply);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 2);
+
+    // 2. 混合会话：同时带甲遗留的旧 reasoning 和乙刚签发的 agent_message：
+    //    发送前自动剥离甲的旧 reasoning，保留乙的 agent_message，一次成功
+    let mixed = r#"{"model":"gpt-5","store":false,"input":[{"role":"user","content":"继续"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAA-甲"},{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: MESSAGE"},{"type":"encrypted_content","encrypted_content":"gAAAA-乙-agent"}]}]}"#.to_string();
+    let o = ask(gw, &mut rx, mixed).await;
+    assert_eq!(o.status, 200, "{}", o.reply);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 3);
+
+    // 3. 带甲签发的 agent_message 发给乙：仍然必须由严格历史模式在发送前 409 拦截
+    let foreign_agent = r#"{"model":"gpt-5","store":false,"input":[{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: NEW"},{"type":"encrypted_content","encrypted_content":"gAAAA-甲-agent"}]}]}"#.to_string();
+    let o = ask(gw, &mut rx, foreign_agent).await;
+    assert_eq!(o.status, 409, "{}", o.reply);
+    assert_eq!(o.failed.unwrap().code, "gw.route.history.content");
+    assert_eq!(b.hits.load(Ordering::SeqCst), 3);
 }
