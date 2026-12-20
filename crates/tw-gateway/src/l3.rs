@@ -160,6 +160,7 @@ pub fn probe_request(
         headers.extend(crate::chatgpt::identity_headers(
             &axum::http::HeaderMap::new(),
             upstream_headers,
+            None,
         ));
     }
     // 编码器给转成 Claude 的请求自动标缓存断点；测速的请求短得缓存不了，标了反而可能被不认

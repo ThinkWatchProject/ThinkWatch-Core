@@ -129,7 +129,7 @@ async fn send(
     url: &str,
     body: serde_json::Value,
 ) -> Result<reqwest::Response, Msg> {
-    let identity = super::identity_headers(&reqwest::header::HeaderMap::new(), &[]);
+    let identity = super::identity_headers(&reqwest::header::HeaderMap::new(), &[], None);
     let mut request = http.post(url).timeout(TIMEOUT).json(&body);
     for (name, value) in identity {
         if name != "accept" && name != "session-id" {

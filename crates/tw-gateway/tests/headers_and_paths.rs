@@ -622,3 +622,84 @@ async fn a_gemini_upstream_gets_nothing_from_the_client_but_the_body_type() {
     assert_eq!(g.headers.get("accept").unwrap(), "*/*");
     assert_eq!(g.headers.get("x-goog-api-key").unwrap(), "g-upstream");
 }
+
+#[tokio::test]
+async fn a_responses_upstream_keeps_session_and_codex_protocol_headers_without_client_fingerprint()
+{
+    let (up, seen) = start_upstream().await;
+    let p = Provider {
+        name: "relay".into(),
+        base_url: format!("http://{up}/v1"),
+        key: Some("sk-upstream".into()),
+        protocol: Some(Protocol::OpenaiResponses),
+        models: vec!["gpt-6.3-astra".into()],
+        ..Default::default()
+    };
+    let gw = start_gateway(p).await;
+    post(
+        gw,
+        "/v1/responses",
+        &[
+            ("authorization", "Bearer tw-testkey"),
+            ("content-type", "application/json"),
+            ("accept", "text/event-stream"),
+            ("session-id", "sess-codex-1"),
+            ("x-codex-turn-state", "turn-sticky-1"),
+            ("x-codex-beta-features", "remote_compaction_v2"),
+            ("x-openai-internal-codex-responses-lite", "true"),
+            ("x-client-request-id", "req-1"),
+            ("originator", "Codex Desktop"),
+            ("version", "0.179.0"),
+            ("user-agent", "Codex Desktop/0.179.0"),
+            ("x-codex-installation-id", "inst-1"),
+            ("x-codex-turn-metadata", "{\"installation_id\":\"inst-1\"}"),
+            ("x-codex-window-id", "win-1"),
+            ("x-codex-parent-thread-id", "parent-1"),
+            ("x-openai-subagent", "collab_spawn"),
+            ("x-oai-attestation", "att-secret"),
+        ],
+        r#"{"model":"gpt-6.3-astra","prompt_cache_key":"sess-codex-1","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}"#,
+    )
+    .await;
+
+    let g = seen.lock().unwrap();
+    assert_eq!(g.headers.get("session-id").unwrap(), "sess-codex-1");
+    assert_eq!(
+        g.headers.get("x-codex-turn-state").unwrap(),
+        "turn-sticky-1"
+    );
+    assert_eq!(
+        g.headers.get("x-codex-beta-features").unwrap(),
+        "remote_compaction_v2"
+    );
+    assert_eq!(
+        g.headers
+            .get("x-openai-internal-codex-responses-lite")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(g.headers.get("x-client-request-id").unwrap(), "req-1");
+    assert!(
+        g.headers
+            .get("user-agent")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("thinkwatch/")
+    );
+    for forbidden in [
+        "originator",
+        "version",
+        "x-codex-installation-id",
+        "x-codex-turn-metadata",
+        "x-codex-window-id",
+        "x-codex-parent-thread-id",
+        "x-openai-subagent",
+        "x-oai-attestation",
+    ] {
+        assert!(
+            g.headers.get(forbidden).is_none(),
+            "不应泄露指纹头: {forbidden}"
+        );
+    }
+}

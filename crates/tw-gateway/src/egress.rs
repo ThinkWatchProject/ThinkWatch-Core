@@ -73,6 +73,11 @@ const CODEX_BACKEND: &[&str] = &[
     "x-codex-beta-features",
 ];
 
+/// Responses 上游在网关级联或代理到 Codex 后端时需要的会话路由头：
+/// 与直通请求体里本就保留的 `prompt_cache_key` / `client_metadata.session_id` 同义，
+/// 不含设备安装 ID 或客户端指纹，供上游保持提示缓存粘性与加密历史会话绑定。
+const RESPONSES_SESSION: &[&str] = &["session-id", "session_id"];
+
 /// OpenAI 接口（Chat、Responses）要从客户端取的头：重试不重复扣费的幂等键，和客户端给
 /// 请求起的追踪 ID。`OpenAI-Organization`、`OpenAI-Project` 属于这家的密钥，写在上游配置里，
 /// 不取客户端的 —— 客户端报的是它自己那边的组织，和这家的密钥对不上时是一个 401
@@ -130,7 +135,15 @@ pub fn takes_from_client(hop: &Hop, name: &str) -> bool {
                 && n != BROWSER_ACCESS
                 && !(hop.harness_elsewhere && n == "anthropic-beta")
         }
-        Some(Protocol::OpenaiChat | Protocol::OpenaiResponses) => OPENAI.contains(&n.as_str()),
+        Some(Protocol::OpenaiChat) => OPENAI.contains(&n.as_str()),
+        // Responses 上游（例如远程 ThinkWatch 企业版或 Codex 兼容网关）需要透传会话头与
+        // Codex 协议头以保持提示缓存粘性、加密历史路由及精简协议标记；客户端指纹头仍仅在
+        // `forward_client_identity` 开启时转发
+        Some(Protocol::OpenaiResponses) => {
+            OPENAI.contains(&n.as_str())
+                || CODEX_BACKEND.contains(&n.as_str())
+                || RESPONSES_SESSION.contains(&n.as_str())
+        }
         // Bedrock 的请求一律是转换过的，头由网关和签名填
         Some(Protocol::Gemini | Protocol::Chatgpt | Protocol::Bedrock) | None => false,
     }
@@ -356,6 +369,29 @@ mod tests {
             for n in CLAUDE_CODE.iter().chain(NEVER) {
                 assert!(!takes_from_client(&h, n), "{n}");
             }
+        }
+
+        // Chat 不转 Responses/Codex 会话与协议头
+        let chat = hop(Protocol::OpenaiChat);
+        for n in CODEX_BACKEND.iter().chain(RESPONSES_SESSION) {
+            assert!(!takes_from_client(&chat, n), "{n}");
+        }
+
+        // Responses 透传会话与 Codex 协议头，但绝不泄露客户端指纹与安装 ID
+        let responses = hop(Protocol::OpenaiResponses);
+        for n in CODEX_BACKEND.iter().chain(RESPONSES_SESSION) {
+            assert!(takes_from_client(&responses, n), "{n}");
+        }
+        for n in [
+            "originator",
+            "version",
+            "x-codex-installation-id",
+            "x-codex-turn-metadata",
+            "x-codex-window-id",
+            "x-codex-parent-thread-id",
+            "x-openai-subagent",
+        ] {
+            assert!(!takes_from_client(&responses, n), "{n}");
         }
     }
 
