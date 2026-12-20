@@ -320,9 +320,11 @@ async fn messages_to_another_anthropic_upstream_are_cleaned_in_place() {
             .starts_with("thinkwatch/")
     );
     let v: Value = serde_json::from_slice(&s.body).unwrap();
+    // 对话中途的 system 更新不再回插顶层 system 破坏前缀缓存，而是以 <system-reminder> 留在消息原位
+    assert_eq!(v["system"], "You are DeepSeek Harness.");
     assert_eq!(
-        v["system"],
-        "You are DeepSeek Harness.\n\nThe project root is /work."
+        v["messages"][0]["content"][1]["text"],
+        "<system-reminder>\nThe project root is /work.\n</system-reminder>"
     );
     let roles: Vec<&str> = v["messages"]
         .as_array()

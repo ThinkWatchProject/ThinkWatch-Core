@@ -40,6 +40,10 @@ pub struct Hop {
     /// DeepSeek Harness 的请求发给别家：`anthropic-beta` 不取客户端的原值，用去掉工具增删
     /// 那一项的版本（由发送处另外填）
     pub harness_elsewhere: bool,
+    /// 上游是级联的 ThinkWatch 企业版网关（`balance: thinkwatch`）：允许在出站补带单向哈希后的
+    /// 匿名 `x-session-id`（`tws-...`），用于打通企业版会话亲和与 ChatGPT/OpenAI 缓存键，
+    /// 不向任何第三方公共上游泄露客户端会话标识
+    pub thinkwatch_upstream: bool,
 }
 
 impl Hop {
@@ -314,6 +318,7 @@ mod tests {
             client_identity: false,
             harness_to_deepseek: false,
             harness_elsewhere: false,
+            thinkwatch_upstream: false,
         }
     }
 

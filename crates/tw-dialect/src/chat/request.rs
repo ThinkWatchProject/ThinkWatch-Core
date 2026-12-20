@@ -27,6 +27,14 @@ pub fn decode_request(
         frequency_penalty: f64_of(v, "frequency_penalty"),
         parallel_tool_calls: v.get("parallel_tool_calls").and_then(Value::as_bool),
         stream: v.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        prompt_cache_key: str_of(v, "prompt_cache_key")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        prompt_cache_retention: str_of(v, "prompt_cache_retention")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     shape.include_usage = v
@@ -462,6 +470,16 @@ pub fn encode_request_with_history(
         None => {}
     }
 
+    if let Some(key) = r.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
+        out.insert("prompt_cache_key".into(), json!(key));
+    }
+    if let Some(retention) = r
+        .prompt_cache_retention
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("prompt_cache_retention".into(), json!(retention));
+    }
     if r.stream {
         out.insert("stream".into(), json!(true));
         // **不加这一条，流里根本没有用量**，费用面板对这些请求集体失明

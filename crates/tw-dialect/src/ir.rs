@@ -87,6 +87,10 @@ pub struct Request {
     pub stream: bool,
     /// 提示缓存的断点，按出现顺序
     pub cache: Vec<CachePoint>,
+    /// OpenAI Responses / Chat 的显式提示缓存路由键
+    pub prompt_cache_key: Option<String>,
+    /// OpenAI Responses / Chat 的提示缓存保留策略（如 `in_memory`、`24h`）
+    pub prompt_cache_retention: Option<String>,
 }
 
 /// 提示缓存的断点：从请求开头到这里为止的内容，上游可以缓存起来，下一次同样开头的
@@ -114,9 +118,18 @@ pub enum CacheAfter {
 }
 
 impl CacheAfter {
-    /// 按顺序排好的这一组断点里，落在 `at` 后面的那个
+    /// 按顺序排好的这一组断点里，落在 `at` 后面的那个。
+    /// 若同一位置因前面空块前移而出现多个断点，优先保留更长 TTL（`Long` 优先于 `Short`），
+    /// 避免短周期断点静默覆盖客户端显式指定的 1 小时断点。
     pub fn find(points: &[CachePoint], at: CacheAfter) -> Option<CacheTtl> {
-        points.iter().find(|c| c.after == at).map(|c| c.ttl)
+        let mut best: Option<CacheTtl> = None;
+        for c in points.iter().filter(|c| c.after == at) {
+            best = Some(match (best, c.ttl) {
+                (Some(CacheTtl::Long), _) | (_, CacheTtl::Long) => CacheTtl::Long,
+                _ => CacheTtl::Short,
+            });
+        }
+        best
     }
 }
 

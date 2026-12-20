@@ -263,6 +263,7 @@ pub fn can_probe(
     if !matches!(status, 400 | 422 | 501)
         || body.len() > crate::failure::BODY_PEEK
         || crate::cache_marks::refusal(body)
+        || crate::cache_marks::cache_key_refusal(body)
         || !matches!(verdict, Verdict::ClientError)
             && !(status == 501 && verdict == Verdict::Failed(Cause::Unexplained))
         || headers.contains_key("retry-after")

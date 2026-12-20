@@ -502,7 +502,8 @@ fn sampling(
 // ───────────────────────────────────────────── Converse → 中间表示
 
 /// 一个内容块 → 中间表示的若干 [`Part`]。
-fn part(b: &Value, dropped: &mut Dropped) -> Option<Part> {
+/// `msg_idx` 与 `part_idx` 用于在缺少 `toolUseId` 时生成跨轮确定性 ID，避免随机 ID 破坏缓存。
+fn part(b: &Value, msg_idx: usize, part_idx: usize, dropped: &mut Dropped) -> Option<Part> {
     if let Some(t) = b.get("text").and_then(Value::as_str) {
         return Some(Part::Text(t.to_string()));
     }
@@ -568,8 +569,9 @@ fn part(b: &Value, dropped: &mut Dropped) -> Option<Part> {
             id: u
                 .get("toolUseId")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| new_id("tooluse_")),
+                .unwrap_or_else(|| format!("tooluse_m{msg_idx}_p{part_idx}")),
             name: u
                 .get("name")
                 .and_then(Value::as_str)
@@ -681,20 +683,24 @@ pub fn decode_request(
         }
     }
 
-    for m in v
+    for (msg_idx, m) in v
         .get("messages")
         .and_then(Value::as_array)
         .unwrap_or(&vec![])
+        .iter()
+        .enumerate()
     {
         let role = match m.get("role").and_then(Value::as_str) {
             Some("assistant") => Role::Assistant,
             _ => Role::User,
         };
         let mut parts: Vec<Part> = Vec::new();
-        for b in m
+        for (part_idx, b) in m
             .get("content")
             .and_then(Value::as_array)
             .unwrap_or(&vec![])
+            .iter()
+            .enumerate()
         {
             if let Some(ttl) = cache_point_ttl(b) {
                 if let Some(last) = parts.len().checked_sub(1) {
@@ -706,7 +712,7 @@ pub fn decode_request(
                         ttl,
                     });
                 }
-            } else if let Some(p) = part(b, dropped) {
+            } else if let Some(p) = part(b, msg_idx, part_idx, dropped) {
                 parts.push(p);
             }
         }

@@ -357,9 +357,13 @@ pub(super) async fn ws_upgrade(
         (Some(m), Some(q)) if *m != facts.model => Some(crate::ws::with_query_model(&q, m)),
         (_, q) => q,
     };
+    // 合并 WebSocket 握手出站头：与 HTTP 管线统一遵循 egress 白名单，透传会话与 Codex 协议头、
+    // OpenAI-Beta 协议头、ThinkWatch 级联匿名 x-session-id 及 ChatGPT 身份头，绝不泄露指纹头
+    let client_dialect = crate::client_api::ClientApi::of_path(uri.path()).map(|a| a.dialect());
+    let ws_headers = build_ws_headers(provider, &headers, &upstream_headers, client_dialect);
     let upstream = crate::ws::Upstream {
         url: crate::ws::upstream_url(&provider.base_url, uri.path(), query.as_deref()),
-        headers: upstream_headers,
+        headers: ws_headers,
         provider: provider.clone(),
         route: choice.route,
         rule: choice.rule,
@@ -381,4 +385,156 @@ pub(super) async fn ws_upgrade(
         let _live = live;
         crate::ws::proxy(state, sock, upstream, rules, rows, plugins, naming).await;
     }))
+}
+
+/// 构造发往上游的 WebSocket 握手头：与 HTTP 管线共用 `egress` 白名单、`chatgpt::ws_identity_headers`
+/// 和 ThinkWatch 级联匿名 `x-session-id`，同时透传 WS 协议必需的 `OpenAI-Beta` 头，剔除逐跳头与隐私头。
+fn build_ws_headers(
+    provider: &tw_config::Provider,
+    client_headers: &HeaderMap,
+    upstream_headers: &[(String, String)],
+    client_dialect: Option<tw_dialect::ir::Dialect>,
+) -> Vec<(String, String)> {
+    let chatgpt = provider.effective_protocol() == Some(tw_config::Protocol::Chatgpt);
+    let hop = crate::egress::Hop {
+        protocol: crate::egress::Hop::protocol_for(provider.effective_protocol(), client_dialect),
+        translated: false,
+        client_identity: provider.forward_client_identity && !chatgpt,
+        harness_to_deepseek: false,
+        harness_elsewhere: false,
+        thinkwatch_upstream: provider.balance == tw_config::BalanceSetting::Thinkwatch,
+    };
+    let mut out = Vec::new();
+    for (name, value) in client_headers {
+        let n = name.as_str();
+        let lower = n.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "connection" | "upgrade" | "host" | "content-type" | "accept"
+        ) || lower.starts_with("sec-websocket-")
+        {
+            continue;
+        }
+        let allowed = crate::egress::takes_from_client(&hop, n) || lower == "openai-beta";
+        if allowed
+            && !crate::forward::overridden(upstream_headers, n)
+            && let Ok(val) = value.to_str()
+        {
+            out.push((n.to_string(), val.to_string()));
+        }
+    }
+    for (k, v) in crate::egress::gateway_headers(&hop, client_headers) {
+        if !k.eq_ignore_ascii_case("content-type")
+            && !crate::forward::overridden(upstream_headers, &k)
+        {
+            out.push((k, v));
+        }
+    }
+    let forwarded_native_session = ["session-id", "session_id"]
+        .iter()
+        .any(|k| client_headers.contains_key(*k) && crate::egress::takes_from_client(&hop, k));
+    if hop.thinkwatch_upstream
+        && !chatgpt
+        && !forwarded_native_session
+        && !crate::forward::overridden(upstream_headers, "x-session-id")
+        && let Some(sid) = crate::session::outbound_cache_key_from_headers(client_headers)
+    {
+        out.push(("x-session-id".to_string(), sid));
+    }
+    out.extend(upstream_headers.iter().cloned());
+    if chatgpt {
+        out.extend(crate::chatgpt::ws_identity_headers(
+            client_headers,
+            upstream_headers,
+            None,
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ws_handshake_preserves_session_and_codex_protocol_headers_without_leaking_fingerprint() {
+        let mut client = HeaderMap::new();
+        client.insert("session-id", "sess-ws-1".parse().unwrap());
+        client.insert("x-codex-turn-state", "turn-sticky-1".parse().unwrap());
+        client.insert(
+            "x-codex-beta-features",
+            "responses_websockets".parse().unwrap(),
+        );
+        client.insert(
+            "openai-beta",
+            "responses_websockets=2026-02-06".parse().unwrap(),
+        );
+        client.insert("x-codex-installation-id", "secret-inst".parse().unwrap());
+        client.insert("x-oai-attestation", "secret-att".parse().unwrap());
+        client.insert("sec-websocket-key", "client-key".parse().unwrap());
+
+        let provider = tw_config::Provider {
+            name: "enterprise".into(),
+            base_url: "https://api.example.com/v1".into(),
+            protocol: Some(tw_config::Protocol::OpenaiResponses),
+            ..Default::default()
+        };
+        let upstream = vec![("authorization".to_string(), "Bearer sk-up".to_string())];
+        let merged = build_ws_headers(
+            &provider,
+            &client,
+            &upstream,
+            Some(tw_dialect::ir::Dialect::Responses),
+        );
+        let get = |k: &str| {
+            merged
+                .iter()
+                .rev()
+                .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("session-id"), Some("sess-ws-1"));
+        assert_eq!(get("x-codex-turn-state"), Some("turn-sticky-1"));
+        assert_eq!(get("x-codex-beta-features"), Some("responses_websockets"));
+        assert_eq!(get("openai-beta"), Some("responses_websockets=2026-02-06"));
+        assert_eq!(get("authorization"), Some("Bearer sk-up"));
+        assert!(get("user-agent").is_some_and(|u| u.starts_with("thinkwatch/")));
+        assert_eq!(get("content-type"), None);
+        assert_eq!(get("x-codex-installation-id"), None);
+        assert_eq!(get("x-oai-attestation"), None);
+        assert_eq!(get("sec-websocket-key"), None);
+    }
+
+    #[test]
+    fn ws_handshake_to_chatgpt_adds_identity_without_sse_accept() {
+        let mut client = HeaderMap::new();
+        client.insert("x-claude-code-session-id", "cc-priv-ws".parse().unwrap());
+        client.insert("x-codex-turn-state", "turn-1".parse().unwrap());
+
+        let provider = tw_config::Provider {
+            name: "chatgpt".into(),
+            base_url: tw_config::chatgpt::BASE_URL.into(),
+            protocol: Some(tw_config::Protocol::Chatgpt),
+            ..Default::default()
+        };
+        let merged = build_ws_headers(
+            &provider,
+            &client,
+            &[],
+            Some(tw_dialect::ir::Dialect::Responses),
+        );
+        let get = |k: &str| {
+            merged
+                .iter()
+                .rev()
+                .find(|(n, _)| n.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("originator"), Some("thinkwatch"));
+        assert_eq!(get("x-codex-turn-state"), Some("turn-1"));
+        assert_eq!(get("accept"), None, "WS 握手不应携带 HTTP SSE 的 Accept 头");
+        let sid = get("session-id").unwrap();
+        assert!(sid.starts_with("tws-"), "私有会话头应匿名哈希：{sid}");
+        assert!(!sid.contains("cc-priv-ws"));
+    }
 }

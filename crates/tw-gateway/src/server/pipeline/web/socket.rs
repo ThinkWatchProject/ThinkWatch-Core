@@ -34,7 +34,8 @@ pub(in crate::server) async fn serve_socket(
             Message::Close(_) => return,
             _ => continue,
         };
-        let mut body: Value = match serde_json::from_str(&text) {
+        let raw_bytes = Bytes::from(text.to_string());
+        let before: Value = match serde_json::from_slice(&raw_bytes) {
             Ok(body) => body,
             Err(_) => {
                 send_error(
@@ -46,7 +47,7 @@ pub(in crate::server) async fn serve_socket(
                 continue;
             }
         };
-        if body["type"] != "response.create" {
+        if before["type"] != "response.create" {
             send_error(
                 &mut writer,
                 "invalid_request_error",
@@ -74,6 +75,7 @@ pub(in crate::server) async fn serve_socket(
                 return;
             }
         };
+        let mut body = before.clone();
         body.as_object_mut()
             .expect("response.create object")
             .remove("type");
@@ -89,7 +91,8 @@ pub(in crate::server) async fn serve_socket(
                 .expect("object")
                 .remove("previous_response_id");
         }
-        let bytes = body.to_string();
+        // 使用字节级 splice 局部修改顶层字段，避免整包重序列化导致 tools/instructions 等前缀键序重排
+        let bytes = crate::forward::rewritten(&raw_bytes, &before, &body);
         if bytes.len() > 16 * 1024 * 1024 {
             send_error(
                 &mut writer,
@@ -117,7 +120,7 @@ pub(in crate::server) async fn serve_socket(
             uri: uri.clone(),
             query: query.clone(),
             headers: request_headers,
-            body: Bytes::from(bytes),
+            body: bytes,
             version: axum::http::Version::HTTP_11,
             client_name: client_name.clone(),
             api: Some(crate::client_api::ClientApi::OpenaiResponses),

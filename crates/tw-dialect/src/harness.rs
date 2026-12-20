@@ -150,17 +150,28 @@ pub fn carry(client_body: &[u8], into: &[u8]) -> Option<Vec<u8>> {
     Some(v.to_string().into_bytes())
 }
 
-/// messages 里 `role: system` 的条目并进 `system`，按出现的顺序接在后面。
+/// 清理 messages 里的 `role: system` 条目：
+/// - 开头连着的（对话尚未开始前）并入顶层 `system` 静态前缀；
+/// - 对话中途出现的不再追加到顶层 `system`（避免击穿整段前缀缓存），而是去掉
+///   `tool_addition`/`tool_removal` 块后，把文本包装成 `<system-reminder>` 就地保留在
+///   对话原位（前一条是 `user` 时追加到其末尾，保持 Anthropic 角色交替约束）。
 fn system_updates(o: &mut Map<String, Value>, dropped: &mut Vec<String>) -> bool {
     let Some(messages) = o.get_mut("messages").and_then(Value::as_array_mut) else {
         return false;
     };
-    let mut texts: Vec<String> = Vec::new();
-    let before = messages.len();
-    messages.retain(|m| {
-        if str_of(m, "role") != Some("system") {
-            return true;
+    let mut leading_texts: Vec<String> = Vec::new();
+    let mut rebuilt: Vec<Value> = Vec::with_capacity(messages.len());
+    let mut changed = false;
+    let mut seen_non_system = false;
+
+    for m in std::mem::take(messages) {
+        if str_of(&m, "role") != Some("system") {
+            seen_non_system = true;
+            rebuilt.push(m);
+            continue;
         }
+        changed = true;
+        let mut texts: Vec<String> = Vec::new();
         match m.get("content") {
             Some(Value::String(s)) if !s.is_empty() => texts.push(s.clone()),
             Some(Value::Array(blocks)) => {
@@ -181,29 +192,58 @@ fn system_updates(o: &mut Map<String, Value>, dropped: &mut Vec<String>) -> bool
             }
             _ => {}
         }
-        false
-    });
-    if messages.len() == before {
+        if texts.is_empty() {
+            continue;
+        }
+        if !seen_non_system {
+            leading_texts.extend(texts);
+            continue;
+        }
+        let reminder = crate::ir::system_reminder(&texts.join("\n\n"));
+        let block = json!({ "type": "text", "text": reminder });
+        if let Some(prev) = rebuilt
+            .last_mut()
+            .filter(|p| str_of(p, "role") == Some("user"))
+        {
+            match prev.get_mut("content") {
+                Some(Value::Array(arr)) => arr.push(block),
+                Some(Value::String(s)) => {
+                    let prev_text = std::mem::take(s);
+                    prev["content"] = json!([
+                        { "type": "text", "text": prev_text },
+                        block
+                    ]);
+                }
+                _ => {
+                    prev["content"] = json!([block]);
+                }
+            }
+        } else {
+            rebuilt.push(json!({ "role": "user", "content": [block] }));
+        }
+    }
+    *messages = rebuilt;
+    if !changed {
         return false;
     }
-    if !texts.is_empty() {
+    if !leading_texts.is_empty() {
         match o.get_mut("system") {
             Some(Value::Array(blocks)) => {
                 blocks.extend(
-                    texts
+                    leading_texts
                         .into_iter()
                         .map(|t| json!({ "type": "text", "text": t })),
                 );
             }
             // dsh 自己拼系统提示也是用空行隔开
             Some(Value::String(s)) if !s.is_empty() => {
-                for t in texts {
+                for t in leading_texts {
                     s.push_str("\n\n");
                     s.push_str(&t);
                 }
             }
             _ => {
-                o.insert("system".into(), Value::String(texts.join("\n\n")));
+                o.insert("system".into(), Value::String(leading_texts.join("\n\n")));
             }
         }
     }
@@ -353,11 +393,9 @@ pub(crate) mod tests {
         let v: Value = serde_json::from_slice(&c.body).unwrap();
         let o = v.as_object().unwrap();
         assert!(!o.keys().any(|k| k.starts_with("dsh_")), "{v}");
-        // 系统提示的更新按顺序接在 system 后面，消息里不再有 system 角色
-        assert_eq!(
-            v["system"],
-            "You are DeepSeek Harness.\n\nThe project root is /work."
-        );
+        // 对话中途的 system 更新不再回插顶层 system（避免破坏前缀缓存），而是包装成
+        // <system-reminder> 留在原位；消息里不再有 system 角色且保持 user/assistant 交替
+        assert_eq!(v["system"], "You are DeepSeek Harness.");
         let roles: Vec<&str> = v["messages"]
             .as_array()
             .unwrap()
@@ -365,6 +403,10 @@ pub(crate) mod tests {
             .map(|m| m["role"].as_str().unwrap())
             .collect();
         assert_eq!(roles, ["user", "assistant", "user"]);
+        assert_eq!(
+            v["messages"][0]["content"][1]["text"],
+            "<system-reminder>\nThe project root is /work.\n</system-reminder>"
+        );
         assert!(v["tools"][1].get("defer_loading").is_none());
         assert_eq!(
             c.dropped,
@@ -401,15 +443,31 @@ pub(crate) mod tests {
 
     #[test]
     fn system_updates_join_whatever_shape_the_system_prompt_has() {
-        let mut r = anthropic_request();
-        r["system"] = json!([{"type": "text", "text": "A"}]);
-        let c = clean(Dialect::Anthropic, r.to_string().as_bytes()).unwrap();
+        // 对话开头的 system 消息（尚无 user/assistant）并入顶层 system
+        let leading = |sys: Option<Value>| {
+            let mut r = json!({
+                "model": "claude-sonnet-5",
+                "messages": [
+                    { "role": "system", "content": [{ "type": "text", "text": "The project root is /work." }] },
+                    { "role": "user", "content": [{ "type": "text", "text": "hi" }] }
+                ]
+            });
+            if let Some(s) = sys {
+                r["system"] = s;
+            }
+            r
+        };
+        let c = clean(
+            Dialect::Anthropic,
+            leading(Some(json!([{"type": "text", "text": "A"}])))
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
         let v: Value = serde_json::from_slice(&c.body).unwrap();
         assert_eq!(v["system"][1]["text"], "The project root is /work.");
 
-        let mut r = anthropic_request();
-        r.as_object_mut().unwrap().remove("system");
-        let c = clean(Dialect::Anthropic, r.to_string().as_bytes()).unwrap();
+        let c = clean(Dialect::Anthropic, leading(None).to_string().as_bytes()).unwrap();
         let v: Value = serde_json::from_slice(&c.body).unwrap();
         assert_eq!(v["system"], "The project root is /work.");
     }

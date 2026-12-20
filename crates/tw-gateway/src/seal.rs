@@ -230,7 +230,8 @@ pub fn strip(
     if !matches!(wire, Dialect::Responses | Dialect::Anthropic) {
         return None;
     }
-    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let before: Value = serde_json::from_slice(body).ok()?;
+    let mut v = before.clone();
     let drop = |s: &str| {
         let seal = seal(s);
         only.is_none_or(|o| o.contains(&seal)).then_some(seal)
@@ -305,7 +306,14 @@ pub fn strip(
     if removed.is_empty() {
         return None;
     }
-    Some((serde_json::to_vec(&v).ok()?, removed))
+    // 优先用字节级 splice 局部替换变动字段（`input`/`messages`/`thinking`），
+    // 保持顶层 `instructions`/`system`/`tools` 等前缀键序与客户端原文完全一致
+    let out = match crate::splice::rewrite(body, &before, &v) {
+        crate::splice::Rewrite::Changed(out) => out,
+        crate::splice::Rewrite::Same => return None,
+        crate::splice::Rewrite::Unusual => serde_json::to_vec(&v).ok()?,
+    };
+    Some((out, removed))
 }
 
 fn is(block: &Value, kind: &str) -> bool {

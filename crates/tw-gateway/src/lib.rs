@@ -64,7 +64,7 @@ pub mod server;
 pub mod session;
 pub mod slots;
 pub mod slow;
-mod splice;
+pub mod splice;
 pub mod state;
 pub mod stream_mode;
 pub mod throttle;

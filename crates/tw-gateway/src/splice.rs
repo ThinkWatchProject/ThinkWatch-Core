@@ -151,7 +151,7 @@ pub(crate) fn cuts(members: &[Member], gone: &[usize]) -> Vec<Range<usize>> {
 
 /// [`rewrite`] 的结果。
 #[derive(Debug, PartialEq)]
-pub(crate) enum Rewrite {
+pub enum Rewrite {
     /// 改了的那一份
     Changed(Vec<u8>),
     /// 改完和原来一样：原文一个字节都不用动
@@ -169,7 +169,7 @@ pub(crate) enum Rewrite {
 ///
 /// 没变的成员、它们的先后、空白和转义都照原文。改出来的那一份解析出来就是 `after`（测试
 /// 拿它和解析、写回的那一份比过）。
-pub(crate) fn rewrite(body: &[u8], before: &Value, after: &Value) -> Rewrite {
+pub fn rewrite(body: &[u8], before: &Value, after: &Value) -> Rewrite {
     let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
         return Rewrite::Unusual;
     };

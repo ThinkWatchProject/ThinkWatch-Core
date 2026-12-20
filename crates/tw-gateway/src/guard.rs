@@ -954,7 +954,8 @@ mod tests {
             r#"{"messages":[{"role":"user","content":"<<TW_SECRET_2>>"}],"system":"<<TW_SECRET_1>>"}"#
         );
         assert_eq!(ledger.len(), 2);
-        // 各起一本账的话号就对调了 —— 这条测试防的就是它
+        // 即便脱离原账本单独按语义前缀序编号，system 也永远排在 messages 之前拿 1 号，
+        // 避免客户端将 messages 写在 system 前面引发跨轮占位符编号漂移
         let (alone, _) = replace(
             Mode::Enforce,
             &RuleSet::defaults(),
@@ -962,10 +963,9 @@ mod tests {
             &fresh(),
             crate::guard::TEST_SHAPE,
         );
-        assert!(
-            String::from_utf8(alone.to_vec())
-                .unwrap()
-                .contains(r#""system":"<<TW_SECRET_2>>""#)
+        assert_eq!(
+            String::from_utf8(alone.to_vec()).unwrap(),
+            r#"{"messages":[{"role":"user","content":"<<TW_SECRET_2>>"}],"system":"<<TW_SECRET_1>>"}"#
         );
     }
 
