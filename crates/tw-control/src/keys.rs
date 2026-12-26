@@ -358,7 +358,7 @@ pub(crate) fn limit(l: &tw_api::KeyLimitInput) -> tw_config::KeyLimit {
         every: (l.every != 1).then_some(l.every),
         requests: is(tw_api::LimitMeasure::Requests).then_some(max),
         tokens: is(tw_api::LimitMeasure::Tokens).then_some(max),
-        cost: is(tw_api::LimitMeasure::Cost).then(|| max as f64 / 1_000_000.0),
+        cost: is(tw_api::LimitMeasure::Cost).then_some(max as f64 / 1_000_000.0),
         cache_reads: l.cache_reads,
     }
 }

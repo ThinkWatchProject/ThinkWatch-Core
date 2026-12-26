@@ -13,7 +13,7 @@
 # Options:
 #   --version X.Y.Z   install this release instead of the latest
 #   --archive FILE    install from a downloaded twcore-<target>.tar.gz; its
-#                     FILE.sha256 is checked when it is next to it
+#                     FILE.sha256 must be next to it and is checked
 #
 # POSIX sh on purpose: it runs before anything else is installed.
 
@@ -86,7 +86,7 @@ if [ -n "$ARCHIVE" ]; then
     if [ -f "$ARCHIVE.sha256" ]; then
         cp "$ARCHIVE.sha256" "$TMP/$ASSET.sha256"
     else
-        say "note: no $ARCHIVE.sha256 next to the archive; it is installed unverified."
+        die "no $ARCHIVE.sha256 next to the archive; refusing to install an unverified archive."
     fi
 else
     if [ -n "$VERSION" ]; then
