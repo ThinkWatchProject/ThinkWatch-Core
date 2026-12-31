@@ -3417,7 +3417,14 @@ async fn send(
         .flatten();
     // The native caller supplies its own turn state. Translated Messages
     // requests can only resume from the exact set of returned tool results.
-    let turn = if chatgpt {
+    // When Lite converts Messages before a ThinkWatch Responses hop, the
+    // enterprise gateway sees a native caller. Lite owns the tool mapping,
+    // and the final gateway still verifies the real ChatGPT account.
+    let manages_turn = chatgpt
+        || (hop.thinkwatch_upstream
+            && hop.protocol == Some(tw_config::Protocol::OpenaiResponses)
+            && req.dialect == tw_dialect::ir::Dialect::Anthropic);
+    let turn = if manages_turn {
         super::heavy(&req.body, || {
             let v: serde_json::Value = serde_json::from_slice(&req.body).ok()?;
             let session = crate::session::outbound_cache_key(headers, Some(&v))?;
@@ -3431,12 +3438,13 @@ async fn send(
         Some(t) => t.previous(&state.turns).await,
         None => None,
     };
+    let native_responses = req.dialect == tw_dialect::ir::Dialect::Responses;
     let build = |upstream_headers: &[(String, String)]| {
         let mut req = http.request(method.clone(), &url);
         // 从客户端取的：只有这种上游的协议要的那几个（白名单，见 `egress` 模块）
         for (name, value) in headers {
             let n = name.as_str();
-            if !(chatgpt && n == crate::turn_state::HEADER)
+            if !((chatgpt || !native_responses) && n == crate::turn_state::HEADER)
                 && crate::egress::takes_from_client(&hop, n)
                 && !required.iter().any(|(k, _)| k.eq_ignore_ascii_case(n))
                 && !forward::overridden(upstream_headers, n)
@@ -3467,12 +3475,12 @@ async fn send(
             req = req.header("x-session-id", sid.as_str());
         }
         req = forward::apply_headers(req, upstream_headers);
+        if let (Some(t), Some(b)) = (&turn, &previous)
+            && let Some(h) = t.resume(b, &provider.name, upstream_headers, headers)
+        {
+            req = req.header(crate::turn_state::HEADER, h);
+        }
         if chatgpt {
-            if let (Some(t), Some(b)) = (&turn, &previous)
-                && let Some(h) = t.resume(b, &provider.name, upstream_headers, headers)
-            {
-                req = req.header(crate::turn_state::HEADER, h);
-            }
             req = forward::apply_headers(
                 req,
                 &crate::chatgpt::identity_headers(
@@ -3540,7 +3548,7 @@ async fn send(
             }
         }
     }
-    if chatgpt {
+    if manages_turn {
         let mut response = sent?;
         if let Some(t) = turn {
             response = t
