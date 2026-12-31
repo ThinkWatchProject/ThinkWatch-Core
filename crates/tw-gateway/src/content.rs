@@ -1109,7 +1109,9 @@ fn masked_headers(
             let v = String::from_utf8_lossy(value.as_bytes());
             let named = configured.iter().any(|(k, _)| k.eq_ignore_ascii_case(n))
                 && !tw_secret::is_public_header(n);
-            let v = if named || credential(n) {
+            let v = if n == crate::turn_state::HEADER {
+                "[redacted]".into()
+            } else if named || credential(n) {
                 mask_credential(&v)
             } else {
                 v.into_owned()

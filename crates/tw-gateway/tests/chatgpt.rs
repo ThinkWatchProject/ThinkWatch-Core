@@ -88,6 +88,7 @@ async fn start_token_server(t: Arc<TokenServer>) -> String {
 
 #[derive(Default)]
 struct Backend {
+    tool: bool,
     calls: AtomicUsize,
     /// 每次收到的 (路径和查询串, 请求头, 请求体)
     seen: Mutex<Vec<(String, HeaderMap, Value)>>,
@@ -185,7 +186,16 @@ async fn start_backend(b: Arc<Backend>) -> String {
                 ))
                 .unwrap();
         }
-        let frames = stream_body(b.items);
+        let frames = if b.tool && b.calls.load(Ordering::SeqCst) == 1 {
+            let item = json!({"type":"function_call","id":"fc_1","name":"Read","call_id":"call_read","arguments":"{}","status":"completed"});
+            [json!({"type":"response.created","response":{"id":"resp_t","model":"gpt-5.5"}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":item}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":{"id":"resp_t","status":"completed","output":[item]}})]
+        .iter().map(|v|tw_dialect::frame::named(v["type"].as_str().unwrap(),v)).collect()
+        } else {
+            stream_body(b.items)
+        };
         let linger = Duration::from_millis(b.linger_ms);
         let body = if linger.is_zero() {
             axum::body::Body::from(frames)
@@ -198,6 +208,7 @@ async fn start_backend(b: Arc<Backend>) -> String {
         // **不带 Content-Type**：实测的 Codex 后端就是这样
         builder
             .status(200)
+            .header("x-codex-turn-state", "ts-1")
             .header("x-codex-primary-used-percent", "21")
             .header("x-codex-primary-window-minutes", "10080")
             .header("x-codex-primary-reset-after-seconds", "410912")
@@ -342,6 +353,28 @@ async fn a_codex_cli_request_reaches_the_backend_as_thinkwatch() {
     let base = start_backend(backend.clone()).await;
     let (gw, _, mut rx) = start_gateway(chatgpt_provider(&base, &token_url)).await;
 
+    let first = reqwest::Client::new()
+        .post(format!("http://{gw}/v1/responses"))
+        .bearer_auth("tw-k")
+        .header("session_id", "conv-1")
+        .header("x-codex-turn-state", "foreign")
+        .json(&codex_request(true))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.headers()["x-codex-turn-state"], "ts-1");
+    assert!(first.text().await.unwrap().contains("response.completed"));
+    assert!(
+        backend
+            .seen
+            .lock()
+            .unwrap()
+            .remove(0)
+            .1
+            .get("x-codex-turn-state")
+            .is_none()
+    );
+    backend.wire.lock().unwrap().clear();
     let (status, ct, body) = post_json(
         gw,
         "/v1/responses",
@@ -1064,4 +1097,107 @@ async fn a_long_attribution_in_the_usage_does_not_hide_the_tokens() {
         } => assert_eq!((u.input, u.output), (23, 5)),
         other => panic!("该是一次带着用量的结束，实际 {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn messages_resumes_the_tool_batch_without_exposing_the_header() {
+    messages_turn(None).await;
+}
+
+#[tokio::test]
+async fn messages_translated_before_a_thinkwatch_responses_hop_resumes_through_both_gateways() {
+    messages_turn(Some(Protocol::OpenaiResponses)).await;
+}
+
+#[tokio::test]
+async fn messages_forwarded_to_an_anthropic_thinkwatch_hop_resume_on_the_last_gateway() {
+    messages_turn(Some(Protocol::Anthropic)).await;
+}
+
+async fn via_thinkwatch(gw: SocketAddr, protocol: Protocol) -> SocketAddr {
+    start_gateway(Provider {
+        name: "enterprise".into(),
+        base_url: format!("http://{gw}/v1"),
+        key: Some("tw-k".into()),
+        protocol: Some(protocol),
+        balance: tw_config::BalanceSetting::Thinkwatch,
+        ..Default::default()
+    })
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn codex_receives_and_echoes_turn_state_through_a_thinkwatch_hop() {
+    let token_url = start_token_server(Arc::new(TokenServer::default())).await;
+    let backend = Arc::new(Backend::default());
+    let url = start_backend(backend.clone()).await;
+    let (gw, _, _) = start_gateway(chatgpt_provider(&url, &token_url)).await;
+    let gw = via_thinkwatch(gw, Protocol::OpenaiResponses).await;
+    let mut state = "foreign".to_owned();
+    for _ in 0..2 {
+        let r = reqwest::Client::new()
+            .post(format!("http://{gw}/v1/responses"))
+            .bearer_auth("tw-k")
+            .header("session_id", "conv-1")
+            .header("x-codex-turn-state", &state)
+            .json(&codex_request(true))
+            .send()
+            .await
+            .unwrap();
+        state = r.headers()["x-codex-turn-state"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(state, "ts-1");
+        assert!(r.text().await.unwrap().contains("response.completed"));
+    }
+    let seen = backend.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].1.contains_key("x-codex-turn-state"));
+    assert_eq!(seen[1].1["x-codex-turn-state"], "ts-1");
+}
+
+async fn messages_turn(cascade: Option<Protocol>) {
+    let token_url = start_token_server(Arc::new(TokenServer::default())).await;
+    let backend = Arc::new(Backend {
+        tool: true,
+        ..Default::default()
+    });
+    let url = start_backend(backend.clone()).await;
+    let (gw, _, _) = start_gateway(chatgpt_provider(&url, &token_url)).await;
+    let gw = match cascade {
+        Some(protocol) => via_thinkwatch(gw, protocol).await,
+        None => gw,
+    };
+    let mut messages = vec![json!({"role":"user","content":"read"})];
+    for i in 0..3 {
+        let r = reqwest::Client::new()
+            .post(format!("http://{gw}/v1/messages"))
+            .header("x-api-key", "tw-k")
+            .header("x-claude-code-session-id", "session")
+            .header("x-codex-turn-state", "injected")
+            .json(&json!({"model":"gpt-5.5","messages":messages,"stream":true,"max_tokens":100}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        assert!(!r.headers().contains_key("x-codex-turn-state"));
+        let text = r.text().await.unwrap();
+        if i == 0 {
+            assert!(text.contains("call_read"), "{text}");
+        }
+        if i == 0 {
+            messages.push(json!({"role":"assistant","content":[{"type":"tool_use","id":"call_read","name":"Read","input":{}}]}));
+            messages.push(json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_read","content":"OK"}]}));
+        } else {
+            messages.push(json!({"role":"assistant","content":"done"}));
+            messages.push(json!({"role":"user","content":"next"}));
+        }
+    }
+    let seen = backend.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(!seen[0].1.contains_key("x-codex-turn-state"));
+    assert_eq!(seen[1].1["x-codex-turn-state"], "ts-1");
+    assert!(!seen[2].1.contains_key("x-codex-turn-state"));
 }
