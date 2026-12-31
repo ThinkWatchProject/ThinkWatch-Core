@@ -83,6 +83,9 @@ pub(super) fn respond(
     }
 
     let mut out_headers = forward::response_headers(upstream.headers());
+    if req.dialect != tw_dialect::ir::Dialect::Responses {
+        out_headers.remove(crate::turn_state::HEADER);
+    }
     // **哪一家服务的，写在头上。**错误契约要求上游的错误原样透传、不加
     // `[ThinkWatch]` 前缀 —— 那确实是它说的话。可上游的 401 说的是
     // 「invalid x-api-key」，而用户手里有两把 key（网关的和上游的），

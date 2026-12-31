@@ -3415,12 +3415,29 @@ async fn send(
                 .or_else(|| forward::client_prompt_cache_key(&plain))
         })
         .flatten();
+    // The native caller supplies its own turn state. Translated Messages
+    // requests can only resume from the exact set of returned tool results.
+    let turn = if chatgpt {
+        super::heavy(&req.body, || {
+            let v: serde_json::Value = serde_json::from_slice(&req.body).ok()?;
+            let session = crate::session::outbound_cache_key(headers, Some(&v))?;
+            crate::turn_state::Turn::new(req.dialect, &req.client_name, &session, headers, &v)
+        })
+        .await
+    } else {
+        None
+    };
+    let previous = match &turn {
+        Some(t) => t.previous(&state.turns).await,
+        None => None,
+    };
     let build = |upstream_headers: &[(String, String)]| {
         let mut req = http.request(method.clone(), &url);
         // 从客户端取的：只有这种上游的协议要的那几个（白名单，见 `egress` 模块）
         for (name, value) in headers {
             let n = name.as_str();
-            if crate::egress::takes_from_client(&hop, n)
+            if !(chatgpt && n == crate::turn_state::HEADER)
+                && crate::egress::takes_from_client(&hop, n)
                 && !required.iter().any(|(k, _)| k.eq_ignore_ascii_case(n))
                 && !forward::overridden(upstream_headers, n)
             {
@@ -3451,6 +3468,11 @@ async fn send(
         }
         req = forward::apply_headers(req, upstream_headers);
         if chatgpt {
+            if let (Some(t), Some(b)) = (&turn, &previous)
+                && let Some(h) = t.resume(b, &provider.name, upstream_headers, headers)
+            {
+                req = req.header(crate::turn_state::HEADER, h);
+            }
             req = forward::apply_headers(
                 req,
                 &crate::chatgpt::identity_headers(
@@ -3497,6 +3519,7 @@ async fn send(
         .map_err(SendError::Http)?;
     tap.sending(&request, &plain, &upstream_headers);
     let mut sent = dispatch(request).await;
+    let mut refreshed = None;
     // **OAuth 上游回 401：换一个 access token 再发一次，只一次。**token 可能在别处被
     // 吊销了、提前失效了；不重试的话，这个请求连同之后每一个请求都会原样失败，直到
     // 缓存里那个 token 按时间过期。换回来的还是 401，说明问题不在 token
@@ -3506,6 +3529,7 @@ async fn send(
             Ok(fresh) if fresh != upstream_headers => match build(&fresh).body(body).build() {
                 Ok(request) => {
                     tap.sending(&request, &plain, &fresh);
+                    refreshed = Some(fresh);
                     sent = dispatch(request).await.map_err(SendError::after_dispatch);
                 }
                 Err(e) => sent = Err(SendError::Http(e)),
@@ -3515,6 +3539,22 @@ async fn send(
                 tracing::debug!(provider = %provider.name, "the upstream answered 401 and the token could not be renewed: {e}")
             }
         }
+    }
+    if chatgpt {
+        let mut response = sent?;
+        if let Some(t) = turn {
+            response = t
+                .observe(
+                    state.turns.clone(),
+                    &provider.name,
+                    refreshed.as_ref().unwrap_or(&upstream_headers),
+                    response,
+                )
+                .await;
+        } else {
+            response.headers_mut().remove(crate::turn_state::HEADER);
+        }
+        return Ok(response);
     }
     sent
 }
