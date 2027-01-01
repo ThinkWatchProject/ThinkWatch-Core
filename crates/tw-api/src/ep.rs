@@ -189,6 +189,9 @@ endpoints! {
     KnownModels: GET "/models", () => Vec<api::KnownModel>;
 
     // ─────────────────────────────────────────────── 价目表
+    ModelData: GET "/model-data", () => Vec<api::ModelDataSource>;
+    RefreshModelData: POST "/model-data/refresh", () => Vec<api::ModelDataSource>;
+    Fingerprint: POST "/model-data/fingerprint", Vec<api::FingerprintSample> => api::FingerprintReport;
     Pricing: GET "/pricing", () => api::PricingStatus;
     RefreshPricing: POST "/pricing/refresh", () => api::PricingRefreshed;
     SetPricingAutoUpdate: PUT "/pricing/auto_update", api::AutoUpdateSave => api::ConfigWritten;

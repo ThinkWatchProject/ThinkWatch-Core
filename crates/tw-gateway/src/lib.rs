@@ -29,6 +29,7 @@ pub mod egress;
 pub mod ending;
 pub mod error;
 pub mod failure;
+pub mod fingerprint;
 pub mod fixture;
 pub mod forward;
 pub mod glm;

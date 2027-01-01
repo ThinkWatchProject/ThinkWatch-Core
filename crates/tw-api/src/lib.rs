@@ -1231,7 +1231,11 @@ pub const MSG_CODES: &str = include_str!("../msg-codes.txt");
 /// 搜索、网页读取和页内查找共用当前连接 Core 的配置。请求库 SCHEMA 不变。
 /// **62 起防护规则和分组视图只返回英文说明**：客户端用规则 ID 和分组 slug 查译文。
 /// 请求库 SCHEMA 不变。
-pub const CONTROL_API_VERSION: u32 = 62;
+/// **63 起可查看和刷新模型目录、通过数字样本比较行为指纹**。请求库 SCHEMA 不变。
+pub const CONTROL_API_VERSION: u32 = 63;
+
+mod model_data;
+pub use model_data::*;
 
 /// `/live` 的速度看最近多久（见 [`LiveView::tokens_per_sec`]），毫秒
 pub const LIVE_RATE_WINDOW_MS: u64 = 3_000;
