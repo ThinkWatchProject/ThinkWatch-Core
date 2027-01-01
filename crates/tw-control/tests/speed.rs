@@ -327,3 +327,58 @@ providers:
     let seen = seen.lock().unwrap().clone().expect("代理没收到请求");
     assert_eq!(seen.model, "anthropic/claude-sonnet-4-5");
 }
+
+#[tokio::test]
+async fn numeric_probe_quotes_before_the_single_paid_request_and_collects_only_text() {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = count.clone();
+    let mock=axum::Router::new().fallback(move |axum::Json(body):axum::Json<serde_json::Value>|{
+        calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        async move{
+            assert!(body["messages"].to_string().contains("exactly 313 integers"));
+            assert_eq!(body["max_tokens"],8192);
+            assert_eq!(body["stream"],true);
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"10 11 12 13 14\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Answer 147, 4\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"2, 309\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            );
+            ([("content-type","text/event-stream")],sse)
+        }
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(socket, mock).await.unwrap() });
+    let b = bed(&format!(
+        "version: 1\nproviders:\n  - name: test\n    base_url: http://{addr}\n    key: sk-x\n    protocol: anthropic\n"
+    ));
+    let (st, q) = post(
+        &b.app,
+        "/model-data/fingerprint/quote",
+        r#"{"providers":["test"],"model":"claude-sonnet-4-5"}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(q["items"][0]["max_output_tokens"], 8192);
+    let path = "/model-data/fingerprint/run";
+    let (_, bad) = post(
+        &b.app,
+        path,
+        r#"{"provider":"test","model":"claude-sonnet-4-5","expected":9000}"#,
+    )
+    .await;
+    assert!(bad.is_null());
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let (st, v) = post(
+        &b.app,
+        path,
+        r#"{"provider":"test","model":"claude-sonnet-4-5","expected":313}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["measurement"]["ok"], true, "{v}");
+    assert_eq!(v["sample"]["text"], "147,42,309");
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

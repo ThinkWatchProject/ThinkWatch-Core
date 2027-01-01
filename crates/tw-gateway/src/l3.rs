@@ -104,12 +104,12 @@ fn dialect_for(protocol: Option<Protocol>) -> Dialect {
 }
 
 /// 探测请求的中间表示。**四种格式共用这一份**。
-fn probe(model: &str, max_output_tokens: Option<u64>) -> ir::Request {
+fn probe(model: &str, max_output_tokens: Option<u64>, prompt: &str) -> ir::Request {
     ir::Request {
         model: model.to_string(),
         messages: vec![ir::Message {
             role: ir::Role::User,
-            parts: vec![ir::Part::Text(PROMPT.to_string())],
+            parts: vec![ir::Part::Text(prompt.to_string())],
         }],
         max_tokens: max_output_tokens,
         // **必须流式** —— 否则测不到 TTFT
@@ -137,10 +137,20 @@ pub fn probe_request(
     max_output_tokens: Option<u64>,
     upstream_headers: &[(String, String)],
 ) -> ProbeRequest {
+    prepare(provider, model, max_output_tokens, upstream_headers, PROMPT)
+}
+
+fn prepare(
+    provider: &Provider,
+    model: &str,
+    max_output_tokens: Option<u64>,
+    upstream_headers: &[(String, String)],
+    prompt: &str,
+) -> ProbeRequest {
     let protocol = provider.effective_protocol();
     let dialect = dialect_for(protocol);
     let prepared = tw_dialect::convert::encode(
-        &probe(model, max_output_tokens),
+        &probe(model, max_output_tokens, prompt),
         &ir::Target {
             dialect,
             official: tw_dialect::official::is_official_host(&provider.base_url),
@@ -217,9 +227,72 @@ pub async fn run(
     model: &str,
     max_output_tokens: Option<u64>,
 ) -> L3Result {
+    run_probe(http, provider, headers, model, max_output_tokens, None).await
+}
+
+fn fingerprint_cap(provider: &Provider) -> Option<u64> {
+    (provider.effective_protocol() != Some(Protocol::Chatgpt)).then_some(8192)
+}
+
+/// Fixed numeric question, priced separately from the short speed test.
+/// Keep only the numeric run from visible text, never reasoning or tool arguments.
+pub async fn fingerprint_probe(
+    http: &reqwest::Client,
+    provider: &Provider,
+    headers: &[(String, String)],
+    model: &str,
+    expected: usize,
+) -> (L3Result, tw_api::FingerprintSample) {
+    let mut sample = tw_api::FingerprintSample {
+        expected,
+        text: String::new(),
+    };
+    let r = run_probe(
+        http,
+        provider,
+        headers,
+        model,
+        fingerprint_cap(provider),
+        Some(&mut sample),
+    )
+    .await;
+    sample.text = if r.ok {
+        crate::fingerprint::numbers(&sample.text)
+            .into_iter()
+            .take(512)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    } else {
+        String::new()
+    };
+    (r, sample)
+}
+
+async fn run_probe(
+    http: &reqwest::Client,
+    provider: &Provider,
+    headers: &[(String, String)],
+    model: &str,
+    max_output_tokens: Option<u64>,
+    mut sample: Option<&mut tw_api::FingerprintSample>,
+) -> L3Result {
     let started = Instant::now();
     let dialect = dialect_for(provider.effective_protocol());
-    let probe = probe_request(provider, model, max_output_tokens, headers);
+    let probe = if let Some(question) = sample.as_ref() {
+        let n = question.expected;
+        prepare(
+            provider,
+            model,
+            max_output_tokens,
+            headers,
+            &format!(
+                "Choose exactly {n} integers in the inclusive range 1 to 355. Make each choice independently, directly as a language model. Do not count in order, use a pattern, or repeat a block. Do not call tools, write code or use a random generator. Keep all accidental repetitions. Do not revise or reorder earlier choices. Output only the numbers, separated by commas, starting immediately with the first number."
+            ),
+        )
+    } else {
+        probe_request(provider, model, max_output_tokens, headers)
+    };
     let bedrock = provider.is_bedrock();
     let url = if bedrock {
         tw_bedrock::endpoint::runtime_url(&provider.base_url, &probe.path)
@@ -230,7 +303,7 @@ pub async fn run(
         .post(&url)
         // 测速不该无限等。**但也不能太短** —— 一个排队中的上游正是我们
         // 想量的东西，掐早了会把「慢」误报成「不通」。
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(if sample.is_some() { 180 } else { 60 }))
         .header(axum::http::header::CONTENT_TYPE, "application/json");
     req = crate::forward::apply_headers(req, headers);
     for (name, value) in &probe.headers {
@@ -261,9 +334,17 @@ pub async fn run(
             return result(false, 0, Some(why));
         }
     };
+    let mut body = probe.body;
+    if sample.is_some()
+        && provider.effective_protocol() == Some(Protocol::Chatgpt)
+        && let Some(bytes) = crate::chatgpt::compress(&body)
+    {
+        req = req.header("content-encoding", "zstd");
+        body = bytes.to_vec();
+    }
     let sent = match aws {
-        None => req.body(probe.body).send().await,
-        Some(credentials) => match req.body(probe.body).build() {
+        None => req.body(body).send().await,
+        Some(credentials) => match req.body(body).build() {
             Ok(mut request) => {
                 let region = provider.bedrock_region().unwrap_or_default();
                 if let Err(e) = crate::bedrock::sign_request(&mut request, &credentials, region) {
@@ -322,8 +403,17 @@ pub async fn run(
     // **时刻在收到那一块时就记下来**，不能等流结束再算
     let mut events: Vec<(u64, ir::Event)> = Vec::new();
     let mut stream_error = None;
+    let mut bytes = 0usize;
     while let Some(chunk) = stream.next().await {
-        let Ok(chunk) = chunk else { break };
+        let Ok(chunk) = chunk else {
+            stream_error = Some("Stream interrupted".to_string());
+            break;
+        };
+        bytes += chunk.len();
+        if bytes > 4 * 1024 * 1024 {
+            stream_error = Some("Probe response too large".to_string());
+            break;
+        }
         let chunk = match unframe.as_mut() {
             None => chunk.to_vec(),
             Some(t) => match t.feed(&chunk) {
@@ -347,6 +437,12 @@ pub async fn run(
             // 推理也算开口了：会推理的模型先吐推理 token，把它排除掉的话，测出来的
             // 是「推理完了才算的首 token」
             ir::Event::Delta { delta, .. } => {
+                if let Some(answer) = sample.as_deref_mut()
+                    && let ir::Delta::Text(text) = &delta
+                    && answer.text.len() < 32768
+                {
+                    answer.text.push_str(text);
+                }
                 let said = match &delta {
                     ir::Delta::Text(t) | ir::Delta::Thinking(t) => !t.is_empty(),
                     _ => false,
@@ -389,9 +485,32 @@ pub async fn run(
 
 /// 算一次测速要花多少：按这一家的计费方式和价目表、发给它的那个模型名，和记账同一个口径。
 pub fn estimate(book: &tw_pricing::PriceBook, provider: &Provider, model: &str) -> Estimate {
+    estimate_for(
+        book,
+        provider,
+        model,
+        probe_input_tokens(),
+        max_output_tokens(book, provider, model),
+    )
+}
+
+/// Per question. The UI multiplies both cost and token budget by three.
+pub fn fingerprint_estimate(
+    book: &tw_pricing::PriceBook,
+    provider: &Provider,
+    model: &str,
+) -> Estimate {
+    estimate_for(book, provider, model, 128, fingerprint_cap(provider))
+}
+
+fn estimate_for(
+    book: &tw_pricing::PriceBook,
+    provider: &Provider,
+    model: &str,
+    input: u64,
+    cap: Option<u64>,
+) -> Estimate {
     let billing = provider.billing;
-    let input = probe_input_tokens();
-    let cap = max_output_tokens(book, provider, model);
     let usage = tw_pricing::Usage {
         input,
         output: cap.unwrap_or_default(),

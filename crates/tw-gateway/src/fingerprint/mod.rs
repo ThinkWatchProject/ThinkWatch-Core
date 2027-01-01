@@ -2,6 +2,7 @@
 //! detector code, challenge text, or user responses. See PROVENANCE.md.
 mod rank;
 use arc_swap::ArcSwap;
+pub(crate) use rank::numbers;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

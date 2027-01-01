@@ -191,6 +191,8 @@ endpoints! {
     // ─────────────────────────────────────────────── 价目表
     ModelData: GET "/model-data", () => Vec<api::ModelDataSource>;
     RefreshModelData: POST "/model-data/refresh", () => Vec<api::ModelDataSource>;
+    FingerprintQuote: POST "/model-data/fingerprint/quote", api::SpeedRunRequest => api::SpeedQuote;
+    FingerprintRun: POST "/model-data/fingerprint/run", api::FingerprintProbe => Option<api::FingerprintReply>;
     Fingerprint: POST "/model-data/fingerprint", Vec<api::FingerprintSample> => api::FingerprintReport;
     Pricing: GET "/pricing", () => api::PricingStatus;
     RefreshPricing: POST "/pricing/refresh", () => api::PricingRefreshed;

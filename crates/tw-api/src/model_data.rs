@@ -46,3 +46,19 @@ pub struct FingerprintReport {
     pub counts: Vec<usize>,
     pub matches: Vec<FingerprintMatch>,
 }
+
+/// One explicit, chargeable probe. No free-form prompt or endpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FingerprintProbe {
+    pub provider: String,
+    pub model: String,
+    pub expected: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FingerprintReply {
+    pub measurement: crate::SpeedResult,
+    pub sample: FingerprintSample,
+}

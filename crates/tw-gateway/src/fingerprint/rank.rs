@@ -3,7 +3,7 @@
 use super::Snapshot;
 use tw_api::FingerprintMatch;
 
-pub(super) fn numbers(text: &str) -> Vec<u16> {
+pub(crate) fn numbers(text: &str) -> Vec<u16> {
     let mut best = Vec::new();
     for part in text.split(char::is_alphabetic) {
         let run: Vec<_> = part
