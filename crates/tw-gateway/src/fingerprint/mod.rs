@@ -18,8 +18,9 @@ struct Snapshot {
     classifier: OnceLock<rank::Classifier>,
 }
 
+static BANK: OnceLock<ArcSwap<Snapshot>> = OnceLock::new();
+
 fn store() -> &'static ArcSwap<Snapshot> {
-    static BANK: OnceLock<ArcSwap<Snapshot>> = OnceLock::new();
     BANK.get_or_init(|| {
         let bytes = zstd::stream::decode_all(&include_bytes!("samples.zst")[..])
             .expect("bundled numeric samples");
@@ -27,9 +28,43 @@ fn store() -> &'static ArcSwap<Snapshot> {
     })
 }
 
+// Loading a catalog or checking for updates should not unpack the training set.
+fn revision() -> (usize, String, String) {
+    if let Some(bank) = BANK.get() {
+        let current = bank.load();
+        (
+            current.groups.len(),
+            current.built.clone(),
+            current.digest.clone(),
+        )
+    } else {
+        serde_json::from_str(include_str!("revision.json")).expect("bundled reference revision")
+    }
+}
+
 pub(crate) fn version() -> (usize, String) {
-    let snapshot = store().load();
-    (snapshot.groups.len(), snapshot.built.clone())
+    let (count, built, _) = revision();
+    (count, built)
+}
+
+// The public bank is over 20 MB. Its last field identifies the full reference.
+// Only use a suffix as a no-change hint. Layout changes, a different digest
+// or a server without range support all fall back to the full manifest.
+fn unchanged(tail: &[u8], digest: &str) -> bool {
+    let Some((_, value)) = std::str::from_utf8(tail)
+        .ok()
+        .and_then(|s| s.rsplit_once(r#""reference_sha256""#))
+    else {
+        return false;
+    };
+    let Some(value) = value
+        .trim()
+        .strip_prefix(':')
+        .and_then(|s| s.trim_end().strip_suffix('}'))
+    else {
+        return false;
+    };
+    serde_json::from_str::<&str>(value).is_ok_and(|s| s == digest)
 }
 
 #[derive(Deserialize)]
@@ -124,29 +159,35 @@ fn parse(manifest: Manifest, bytes: &[u8]) -> Option<Snapshot> {
 pub(crate) async fn refresh(client: &reqwest::Client) -> Option<()> {
     use crate::agent_catalog::download;
     const BASE: &str = "https://raw.githubusercontent.com/Ikaleio/dubias/main/data";
-    // Conditional GET avoids re-downloading an unchanged bank. The two
-    // files can move between requests. Never install a mismatched pair.
-    static ETAG: std::sync::Mutex<Option<reqwest::header::HeaderValue>> =
-        std::sync::Mutex::new(None);
-    let mut req = client.get(format!("{BASE}/unified_bank.json"));
-    if let Some(tag) = ETAG.lock().ok()?.clone() {
-        req = req.header(reqwest::header::IF_NONE_MATCH, tag);
-    }
-    let resp = req.send().await.ok()?;
-    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
-        return Some(());
-    }
-    let tag = resp.headers().get(reqwest::header::ETAG).cloned();
-    let raw = crate::agent_catalog::limited(resp, 48 * 1024 * 1024).await?;
+    let url = format!("{BASE}/unified_bank.json");
+    let (count, built, digest) = revision();
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::RANGE, "bytes=-256")
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .ok()?;
+    let limit = 48 * 1024 * 1024;
+    let raw = match resp.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT => {
+            let tail = crate::agent_catalog::limited(resp, 256).await?;
+            if unchanged(&tail, &digest) {
+                return Some(());
+            }
+            download(client, &url, limit).await?
+        }
+        reqwest::StatusCode::OK => crate::agent_catalog::limited(resp, limit).await?,
+        _ => download(client, &url, limit).await?,
+    };
     let meta: Manifest = tokio::task::spawn_blocking(move || serde_json::from_slice(&raw))
         .await
         .ok()?
         .ok()?;
-    let old = store().load_full();
-    if old.digest != meta.reference_sha256 {
+    if digest != meta.reference_sha256 {
         if meta.built_at.parse::<jiff::Timestamp>().ok()?
-            <= old.built.parse::<jiff::Timestamp>().ok()?
-            || meta.robust.model_order.len() * 4 < old.groups.len() * 3
+            <= built.parse::<jiff::Timestamp>().ok()?
+            || meta.robust.model_order.len() * 4 < count * 3
         {
             return None;
         }
@@ -159,9 +200,9 @@ pub(crate) async fn refresh(client: &reqwest::Client) -> Option<()> {
         let next = tokio::task::spawn_blocking(move || parse(meta, &bytes))
             .await
             .ok()??;
-        store().store(Arc::new(next));
+        let next = Arc::new(next);
+        BANK.get_or_init(|| ArcSwap::from(next.clone())).store(next);
     }
-    *ETAG.lock().ok()? = tag;
     Some(())
 }
 
@@ -294,6 +335,21 @@ mod tests {
             assert_eq!(matches.len(), 3);
             assert_eq!(matches[0].model, id, "{matches:?}");
         }
+    }
+
+    #[test]
+    fn catalog_revision_matches_snapshot_and_suffix_is_only_a_hint() {
+        let meta: (usize, String, String) =
+            serde_json::from_str(include_str!("revision.json")).unwrap();
+        let bank = store().load();
+        assert_eq!(
+            meta,
+            (bank.groups.len(), bank.built.clone(), bank.digest.clone())
+        );
+        let tail = format!(r#"  }}, "reference_sha256": "{}" }}"#, bank.digest);
+        assert!(unchanged(tail.as_bytes(), &bank.digest));
+        assert!(!unchanged(tail.as_bytes(), "different"));
+        assert!(!unchanged(b"truncated", &bank.digest));
     }
 
     #[test]

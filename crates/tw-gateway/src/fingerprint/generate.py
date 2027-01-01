@@ -25,3 +25,5 @@ assert sum(map(len, groups.values())) == bank["robust"]["training_rows"]
 payload = {"built": bank["built_at"], "digest": bank["reference_sha256"], "groups": groups}
 Path(__file__).with_name("samples.zst").write_bytes(subprocess.check_output(
     ["zstd", "-q", "-15", "-c"], input=json.dumps(payload, separators=(",", ":")).encode()))
+Path(__file__).with_name("revision.json").write_text(json.dumps(
+    [len(groups), payload["built"], payload["digest"]]) + "\n")
