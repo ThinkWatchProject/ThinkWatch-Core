@@ -270,12 +270,11 @@ pub(crate) mod tests {
         assert_eq!(path, missing);
     }
 
-    /// 调用方把它放在跨线程共用的地方（桌面端放在应用状态的 Mutex 里）
-    #[test]
-    fn a_watch_can_move_between_threads() {
+    // 桌面端把 Watch 放在跨线程共用的应用状态里。
+    const _: fn() = || {
         fn send<T: Send>() {}
         send::<Watch>();
-    }
+    };
 
     /// 等前面那些改动的信号都收完、静下来：之后每一步要的是它自己的那个信号
     pub(crate) async fn settle(rx: &mut tokio::sync::mpsc::Receiver<()>) {

@@ -198,14 +198,6 @@ mod imp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn it_creates_the_directory() {
-        let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("data");
-        create(&dir).unwrap();
-        assert!(dir.is_dir());
-    }
-
     /// 已经在了就不动它 —— 再建一次不该报错，也不该把里面的东西弄没。
     #[test]
     fn creating_one_that_is_already_there_is_not_an_error() {

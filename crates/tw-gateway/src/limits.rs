@@ -169,11 +169,6 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// 让排着的请求有机会走一步
-    async fn settle() {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-
     async fn soon(g: &Gate, key: &str, limit: Option<usize>) -> Pass {
         tokio::time::timeout(Duration::from_secs(1), g.acquire(key, limit))
             .await
@@ -188,37 +183,25 @@ mod tests {
         for _ in 0..100 {
             held.push(soon(&g, "k", None).await);
         }
-        assert_eq!(held.len(), 100);
-    }
-
-    #[tokio::test]
-    async fn over_a_keys_limit_a_request_waits_rather_than_being_refused() {
-        // **这是这个模块存在的理由。**客户端收到 429 通常不会优雅重试，
-        // 一个本来只需要多等两秒的请求会变成一次任务中断。
-        let g = Arc::new(Gate::default());
-        let first = g.acquire("k", Some(1)).await;
-
-        let g2 = g.clone();
-        let waiter = tokio::spawn(async move { g2.acquire("k", Some(1)).await });
-        settle().await;
-        assert!(!waiter.is_finished(), "第二个应该在等，而不是被拒");
-
-        drop(first);
-        waiter.await.expect("前一个走了就该轮到它");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_wait_has_no_deadline() {
-        // 等多久由客户端决定。网关自己定一个放弃的时限，是替用户做了一个
-        // 用户自己没做过的决定
-        let g = Arc::new(Gate::default());
+    async fn a_request_over_the_limit_waits_until_the_permit_is_returned() {
+        let g = Gate::default();
         let first = g.acquire("k", Some(1)).await;
-        let g2 = g.clone();
-        let waiter = tokio::spawn(async move { g2.acquire("k", Some(1)).await });
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        assert!(!waiter.is_finished());
+        let waiting = g.acquire("k", Some(1));
+        tokio::pin!(waiting);
+        // Poll the same acquisition before and after releasing the permit.
+        // A rejected request or an internal deadline would complete it early.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3600), &mut waiting)
+                .await
+                .is_err()
+        );
         drop(first);
-        waiter.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("permit was not returned to the waiter");
     }
 
     #[tokio::test]
@@ -248,24 +231,24 @@ mod tests {
     async fn lowering_a_limit_counts_the_requests_already_running() {
         // 从 2 调到 1：在跑的两个都结束之前，新来的不能进 —— 换一个新的
         // 信号量的话它会马上进，那一阵实际并发是 3
-        let g = Arc::new(Gate::default());
+        let g = Gate::default();
         let a = g.acquire("k", Some(2)).await;
         let b = g.acquire("k", Some(2)).await;
-
-        let g2 = g.clone();
-        let waiter = tokio::spawn(async move { g2.acquire("k", Some(1)).await });
-        settle().await;
-        assert!(!waiter.is_finished(), "调小之后超出的那个进来了");
-
+        let waiter = g.acquire("k", Some(1));
+        tokio::pin!(waiter);
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "调小之后超出的那个进来了"
+        );
         drop(a);
-        settle().await;
-        assert!(!waiter.is_finished(), "还有一个在跑，已经到新上限了");
-
+        assert!(
+            futures::poll!(&mut waiter).is_pending(),
+            "还有一个在跑，已经到新上限了"
+        );
         drop(b);
         tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
-            .expect("在跑的都结束了还没轮到它")
-            .unwrap();
+            .expect("在跑的都结束了还没轮到它");
     }
 
     #[tokio::test]
@@ -280,11 +263,8 @@ mod tests {
         drop(b);
         let _c = soon(&g, "k", Some(2)).await;
         let _d = soon(&g, "k", Some(2)).await;
-        let g = Arc::new(g);
-        let g2 = g.clone();
-        let third = tokio::spawn(async move { g2.acquire("k", Some(2)).await });
-        settle().await;
-        assert!(!third.is_finished(), "上限 2，第三个不该进");
-        third.abort();
+        let third = g.acquire("k", Some(2));
+        tokio::pin!(third);
+        assert!(futures::poll!(third).is_pending(), "上限 2，第三个不该进");
     }
 }

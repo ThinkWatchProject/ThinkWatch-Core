@@ -147,50 +147,58 @@ pub fn export_all(dir: &Path) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    fn decl_of(ts: &str, name: &str) -> String {
-        let start = ts
+    fn decl_of(name: &str) -> &'static str {
+        let start = BINDINGS
             .find(&format!("export type {name} = "))
             .unwrap_or_else(|| panic!("`{name}` was not exported"));
-        let rest = &ts[start..];
-        rest[..rest.find(";\n").unwrap()].to_string()
+        let rest = &BINDINGS[start..];
+        &rest[..rest.find(";\n").unwrap()]
     }
+
+    // cargo test 在同一进程里检查整份契约。只导出一次，直接检查交给前端的文件。
+    static BINDINGS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let dir = std::env::temp_dir().join(format!("tw-api-ts-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = export_all(&dir).unwrap();
+        assert_eq!(path, dir.join(FILE));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        text
+    });
 
     /// 线上是 JSON，64 位整数在 JS 里就是 `number`。
     #[test]
     fn large_integers_are_numbers_not_bigints() {
-        let ts = typescript();
-        assert!(!ts.contains("bigint"), "a bigint slipped through");
-        let usage = decl_of(&ts, "UsageView");
+        assert!(!BINDINGS.contains("bigint"), "a bigint slipped through");
+        let usage = decl_of("UsageView");
         assert!(usage.contains("input: number"), "{usage}");
     }
 
     /// `Option` + `skip_serializing_if` 是可以不出现的字段；没带的是可以为 null 的字段。
     #[test]
     fn optional_fields_follow_what_serde_actually_sends() {
-        let ts = typescript();
-        let status = decl_of(&ts, "Status");
+        let status = decl_of("Status");
         assert!(status.contains("listen_error?: Msg"), "{status}");
         assert!(status.contains("gateway_addr: string | null"), "{status}");
-        let usage = decl_of(&ts, "UsageView");
+        let usage = decl_of("UsageView");
         assert!(usage.contains("cache_1h?: boolean"), "{usage}");
     }
 
     /// 带 tag 的枚举导出成可辨识联合，前端按 `kind` 分派。
     #[test]
     fn tagged_enums_become_discriminated_unions() {
-        let ts = typescript();
-        let event = decl_of(&ts, "Event");
+        let event = decl_of("Event");
         assert!(event.contains("\"kind\": \"request_started\""), "{event}");
-        let patch = decl_of(&ts, "PatchValue");
+        let patch = decl_of("PatchValue");
         assert!(!patch.contains("\"kind\""), "untagged: {patch}");
     }
 
     #[test]
     fn maps_and_messages_come_through() {
-        let ts = typescript();
-        let msg = decl_of(&ts, "Msg");
+        let msg = decl_of("Msg");
         assert!(msg.contains("args?: { [key in string]: string }"), "{msg}");
-        let sheet = decl_of(&ts, "PriceSheetInput");
+        let sheet = decl_of("PriceSheetInput");
         assert!(
             sheet.contains("{ [key in string]: PriceFields }"),
             "{sheet}"
@@ -200,17 +208,16 @@ mod tests {
     /// 集合不归我们定的字段：认得的词是字面量，其余照样是字符串。
     #[test]
     fn an_open_set_is_its_known_words_or_any_string() {
-        let ts = typescript();
         assert_eq!(
-            decl_of(&ts, "ChatgptPlan"),
+            decl_of("ChatgptPlan"),
             "export type ChatgptPlan = KnownChatgptPlan | string"
         );
-        let known = decl_of(&ts, "KnownChatgptPlan");
+        let known = decl_of("KnownChatgptPlan");
         assert!(known.contains("\"prolite\""), "{known}");
-        let oauth = decl_of(&ts, "OAuthView");
+        let oauth = decl_of("OAuthView");
         assert!(oauth.contains("account?: AccountView"), "{oauth}");
         // 登录结果说的账号和上游视图是同一块
-        let login = decl_of(&ts, "ChatgptLoginStatus");
+        let login = decl_of("ChatgptLoginStatus");
         assert!(login.contains("account?: AccountView"), "{login}");
         assert!(!login.contains("plan"), "{login}");
     }
@@ -218,8 +225,7 @@ mod tests {
     /// 会话里的一轮说得出上游回了什么：状态码和失败的原因都是必有的字段，没有时是 null
     #[test]
     fn a_turn_says_what_the_upstream_answered() {
-        let ts = typescript();
-        let turn = decl_of(&ts, "TurnView");
+        let turn = decl_of("TurnView");
         for field in [
             "status: number | null",
             "error: Msg | null",
@@ -232,25 +238,23 @@ mod tests {
     /// 命中数带着记录从哪一刻起是全的：必有的字段，没有记录时是 null，不是省掉。
     #[test]
     fn route_stats_say_where_their_history_starts() {
-        let ts = typescript();
-        let stats = decl_of(&ts, "RouteStats");
+        let stats = decl_of("RouteStats");
         assert!(stats.contains("covered_since_ms: number | null"), "{stats}");
         assert!(stats.contains("routes: Array<RouteHits>"), "{stats}");
-        assert!(ts.contains("  RouteStats: { req: Window; res: RouteStats };"));
+        assert!(BINDINGS.contains("  RouteStats: { req: Window; res: RouteStats };"));
     }
 
     /// 搜索的一页：接着找的位置和正文留到哪一刻是必有的字段，没有时是 null；请求里
     /// 不给的条件可以整个省掉
     #[test]
     fn a_search_page_says_where_to_go_on_from() {
-        let ts = typescript();
-        let page = decl_of(&ts, "HistorySearchPage");
+        let page = decl_of("HistorySearchPage");
         assert!(page.contains("rows: Array<HistoryRow>"), "{page}");
         assert!(page.contains("hits: Array<ContentHit>"), "{page}");
         assert!(page.contains("next: HistoryCursor | null"), "{page}");
         assert!(page.contains("bodies_since_ms: number | null"), "{page}");
         assert!(page.contains("stopped: SearchStop"), "{page}");
-        let q = decl_of(&ts, "HistorySearchQuery");
+        let q = decl_of("HistorySearchQuery");
         for field in [
             "q?: string",
             "failed?: boolean",
@@ -261,13 +265,14 @@ mod tests {
             assert!(q.contains(field), "{field}: {q}");
         }
         assert_eq!(
-            decl_of(&ts, "SearchStop"),
+            decl_of("SearchStop"),
             "export type SearchStop = \"full\" | \"budget\" | \"end\""
         );
         assert!(
-            ts.contains("  HistorySearch: { req: HistorySearchQuery; res: HistorySearchPage };")
+            BINDINGS
+                .contains("  HistorySearch: { req: HistorySearchQuery; res: HistorySearchPage };")
         );
-        assert!(ts.contains(
+        assert!(BINDINGS.contains(
             "  HistorySearch: { method: \"POST\", path: \"/history/search\", params: [], format: \"json\" },"
         ));
     }
@@ -275,9 +280,8 @@ mod tests {
     /// 上游体检：没有样本的是 null（必有的字段，不是省掉），比值是普通的数
     #[test]
     fn the_upstream_checkup_says_what_it_has_no_samples_for() {
-        let ts = typescript();
-        assert!(ts.contains("  UpstreamHealth: { req: Window; res: UpstreamHealth };"));
-        let health = decl_of(&ts, "UpstreamHealth");
+        assert!(BINDINGS.contains("  UpstreamHealth: { req: Window; res: UpstreamHealth };"));
+        let health = decl_of("UpstreamHealth");
         assert!(
             health.contains("covered_since_ms: number | null"),
             "{health}"
@@ -286,15 +290,15 @@ mod tests {
             health.contains("upstreams: Array<UpstreamCheckup>"),
             "{health}"
         );
-        let checkup = decl_of(&ts, "UpstreamCheckup");
+        let checkup = decl_of("UpstreamCheckup");
         assert!(checkup.contains("ttft_ms: MedianView | null"), "{checkup}");
-        let input = decl_of(&ts, "InputVsEstimate");
+        let input = decl_of("InputVsEstimate");
         assert!(input.contains("all: RatioView | null"), "{input}");
-        let model = decl_of(&ts, "InputForModel");
+        let model = decl_of("InputForModel");
         assert!(model.contains("others: RatioView | null"), "{model}");
-        assert!(decl_of(&ts, "RatioView").contains("median: number"));
+        assert!(decl_of("RatioView").contains("median: number"));
         // 事件上的两样是可以不出现的字段
-        let event = decl_of(&ts, "Event");
+        let event = decl_of("Event");
         assert!(event.contains("input_estimate?: number"), "{event}");
         assert!(event.contains("answered_model?: string"), "{event}");
     }
@@ -302,12 +306,11 @@ mod tests {
     /// 一轮的上下文：两个路径参数都在，`parts` 可以是 null，四块和合计都是数
     #[test]
     fn a_turn_context_has_its_parts_or_null() {
-        let ts = typescript();
-        assert!(ts.contains("  SessionTurnContext: { req: null; res: TurnContext };"));
-        assert!(ts.contains(
+        assert!(BINDINGS.contains("  SessionTurnContext: { req: null; res: TurnContext };"));
+        assert!(BINDINGS.contains(
             "  SessionTurnContext: { method: \"GET\", path: \"/sessions/{id}/turns/{turn}/context\", params: [\"id\", \"turn\"], format: \"json\" },"
         ));
-        let context = decl_of(&ts, "TurnContext");
+        let context = decl_of("TurnContext");
         for field in [
             "kept: boolean",
             "window: number | null",
@@ -317,7 +320,7 @@ mod tests {
         ] {
             assert!(context.contains(field), "{field} in {context}");
         }
-        let parts = decl_of(&ts, "ContextParts");
+        let parts = decl_of("ContextParts");
         for field in [
             "system: number",
             "tools: number",
@@ -327,24 +330,25 @@ mod tests {
         ] {
             assert!(parts.contains(field), "{field} in {parts}");
         }
-        assert!(decl_of(&ts, "TurnView").contains("context_window: number | null"));
+        assert!(decl_of("TurnView").contains("context_window: number | null"));
     }
 
     /// 对话记录：请求号是字符串；可以为空的是 null（必有的字段，不是省掉）；块是按 `kind`
     /// 分的联合，角色和缺口是字面量
     #[test]
     fn a_transcript_is_turns_of_messages_and_parts() {
-        let ts = typescript();
-        assert!(ts.contains("  SessionTranscript: { req: TranscriptQuery; res: Transcript };"));
         assert!(
-            decl_of(&ts, "TranscriptQuery").contains("from_turn?: number"),
-            "{}",
-            decl_of(&ts, "TranscriptQuery")
+            BINDINGS.contains("  SessionTranscript: { req: TranscriptQuery; res: Transcript };")
         );
-        assert!(ts.contains(
+        assert!(
+            decl_of("TranscriptQuery").contains("from_turn?: number"),
+            "{}",
+            decl_of("TranscriptQuery")
+        );
+        assert!(BINDINGS.contains(
             "  SessionTranscript: { method: \"GET\", path: \"/sessions/{id}/transcript\", params: [\"id\"], format: \"json\" },"
         ));
-        let transcript = decl_of(&ts, "Transcript");
+        let transcript = decl_of("Transcript");
         for field in [
             "session: string",
             "system: string | null",
@@ -354,7 +358,7 @@ mod tests {
         ] {
             assert!(transcript.contains(field), "{field}: {transcript}");
         }
-        let turn = decl_of(&ts, "TranscriptTurn");
+        let turn = decl_of("TranscriptTurn");
         for field in [
             "id: string",
             "restart: boolean",
@@ -366,11 +370,11 @@ mod tests {
             assert!(turn.contains(field), "{field}: {turn}");
         }
         assert_eq!(
-            decl_of(&ts, "TranscriptMessage"),
+            decl_of("TranscriptMessage"),
             "export type TranscriptMessage = { role: TranscriptRole, parts: Array<TranscriptPart>, }"
         );
         assert_eq!(
-            decl_of(&ts, "TranscriptPart"),
+            decl_of("TranscriptPart"),
             "export type TranscriptPart = { \"kind\": \"text\", text: string, } \
              | { \"kind\": \"thinking\", text: string, } \
              | { \"kind\": \"tool_call\", id: string, name: string, input: string, } \
@@ -379,11 +383,11 @@ mod tests {
              | { \"kind\": \"other\", label: string, }"
         );
         assert_eq!(
-            decl_of(&ts, "TranscriptRole"),
+            decl_of("TranscriptRole"),
             "export type TranscriptRole = \"user\" | \"assistant\" | \"tool\" | \"system\""
         );
         assert_eq!(
-            decl_of(&ts, "TranscriptGap"),
+            decl_of("TranscriptGap"),
             "export type TranscriptGap = \"request_missing\" | \"request_truncated\" \
              | \"response_missing\" | \"response_truncated\" | \"response_unreadable\""
         );
@@ -393,33 +397,32 @@ mod tests {
     /// （网页白名单在桌面端，不在这里）
     #[test]
     fn plugins_come_through() {
-        let ts = typescript();
         assert_eq!(
-            decl_of(&ts, "SettingValue"),
+            decl_of("SettingValue"),
             "export type SettingValue = boolean | number | string"
         );
         assert_eq!(
-            decl_of(&ts, "PluginStatus"),
+            decl_of("PluginStatus"),
             "export type PluginStatus = { \"kind\": \"ok\" } | { \"kind\": \"disabled\" } | \
              { \"kind\": \"changed\" } | { \"kind\": \"error\", message: Msg, }"
         );
-        let view = decl_of(&ts, "PluginView");
+        let view = decl_of("PluginView");
         assert!(!view.contains("settings:"), "{view}");
         assert!(
             view.contains("settings_schema: Array<SettingSpecView>"),
             "{view}"
         );
         assert!(view.contains("stats: PluginStats"), "{view}");
-        assert!(decl_of(&ts, "SettingSpecView").contains("value: SettingValue"));
-        assert!(decl_of(&ts, "ManifestView").contains("on_error: OnError"));
-        let detail = decl_of(&ts, "RequestDetail");
+        assert!(decl_of("SettingSpecView").contains("value: SettingValue"));
+        assert!(decl_of("ManifestView").contains("on_error: OnError"));
+        let detail = decl_of("RequestDetail");
         assert!(detail.contains("plugins: Array<PluginRunView>"), "{detail}");
         assert!(
             detail.contains("request_after_plugins: BodyView | null"),
             "{detail}"
         );
-        assert!(decl_of(&ts, "HistoryRow").contains("plugin_changed: boolean"));
-        let event = decl_of(&ts, "Event");
+        assert!(decl_of("HistoryRow").contains("plugin_changed: boolean"));
+        let event = decl_of("Event");
         assert!(event.contains("\"kind\": \"plugin_failed\""), "{event}");
         assert!(event.contains("request_id?: number"), "{event}");
         for line in [
@@ -436,7 +439,7 @@ mod tests {
             "  DeletePlugin: { req: BaseVersion; res: ConfigWritten };",
             "  TrialPlugin: { req: PluginTrial; res: PluginTrialResult };",
         ] {
-            assert!(ts.contains(line), "{line}");
+            assert!(BINDINGS.contains(line), "{line}");
         }
         for gone in [
             "UpdatePlugin",
@@ -444,33 +447,32 @@ mod tests {
             "PluginUpdate",
             "PluginSourceReplace",
         ] {
-            assert!(!ts.contains(gone), "{gone} is still exported");
+            assert!(!BINDINGS.contains(gone), "{gone} is still exported");
         }
         // core 自己写配置（默认插件）的那一版有自己的来源
         assert_eq!(
-            decl_of(&ts, "ConfigOrigin"),
+            decl_of("ConfigOrigin"),
             "export type ConfigOrigin = \"ui\" | \"cli\" | \"external\" | \"rotation\" | \"defaults\" | \"sync\" | \"import\" | \"restore\" | \"repair\""
         );
     }
 
     #[test]
     fn every_endpoint_is_in_the_table() {
-        let ts = typescript();
         for e in crate::ep::ALL {
             assert!(
-                ts.contains(&format!("  {}: {{ method: ", e.name)),
+                BINDINGS.contains(&format!("  {}: {{ method: ", e.name)),
                 "{}",
                 e.name
             );
             assert!(
-                ts.contains(&format!("  {}: {{ req: ", e.name)),
+                BINDINGS.contains(&format!("  {}: {{ req: ", e.name)),
                 "{}",
                 e.name
             );
         }
-        assert!(ts.contains("  Status: { req: null; res: Status };"));
-        assert!(ts.contains("  L1: { req: L1Request; res: Array<L1Result> };"));
-        assert!(ts.contains(
+        assert!(BINDINGS.contains("  Status: { req: null; res: Status };"));
+        assert!(BINDINGS.contains("  L1: { req: L1Request; res: Array<L1Result> };"));
+        assert!(BINDINGS.contains(
             "  Events: { method: \"GET\", path: \"/events\", params: [], format: \"events\" },"
         ));
     }
@@ -478,38 +480,37 @@ mod tests {
     /// 三项防护（类型在 tw-guard 里）：名字照旧，新的取值和字段都在
     #[test]
     fn the_guard_contract_exports_under_the_names_the_ui_knows() {
-        let ts = typescript();
         assert_eq!(
-            decl_of(&ts, "GuardMode"),
+            decl_of("GuardMode"),
             "export type GuardMode = \"off\" | \"observe\" | \"enforce\""
         );
         assert_eq!(
-            decl_of(&ts, "Guard"),
+            decl_of("Guard"),
             "export type Guard = \"redact\" | \"inspect_tools\" | \"content\""
         );
         assert_eq!(
-            decl_of(&ts, "RuleAction"),
+            decl_of("RuleAction"),
             "export type RuleAction = \"placeholder\" | \"cut\" | \"block\" | \"strip\" | \"replace\" | \"record\""
         );
         assert_eq!(
-            decl_of(&ts, "ContentMatch"),
+            decl_of("ContentMatch"),
             "export type ContentMatch = \"contains\" | \"regex\" | \"codepoints\""
         );
         assert_eq!(
-            decl_of(&ts, "ContentOutcome"),
+            decl_of("ContentOutcome"),
             "export type ContentOutcome = \"recorded\" | \"stripped\" | \"replaced\" | \"blocked\""
         );
         assert_eq!(
-            decl_of(&ts, "SecurityOutcome"),
+            decl_of("SecurityOutcome"),
             "export type SecurityOutcome = \"recorded\" | \"replaced\" | \"cut\" | \"stripped\" | \"blocked\""
         );
-        let detail = decl_of(&ts, "SecurityDetail");
+        let detail = decl_of("SecurityDetail");
         assert!(detail.contains("content: GuardDetail"), "{detail}");
         assert!(
             !detail.contains("hidden_text") && !detail.contains("output_limit"),
             "{detail}"
         );
-        let rule = decl_of(&ts, "SecurityRuleView");
+        let rule = decl_of("SecurityRuleView");
         for field in [
             "label?: string",
             "why?: string",
@@ -523,20 +524,20 @@ mod tests {
             assert!(rule.contains(field), "{field}: {rule}");
         }
         assert!(
-            decl_of(&ts, "GuardDetail").contains("kinds: Array<SecurityKindView>"),
+            decl_of("GuardDetail").contains("kinds: Array<SecurityKindView>"),
             "{}",
-            decl_of(&ts, "GuardDetail")
+            decl_of("GuardDetail")
         );
-        let kind = decl_of(&ts, "SecurityKindView");
+        let kind = decl_of("SecurityKindView");
         for field in ["slug: string", "name: string"] {
             assert!(kind.contains(field), "{field}: {kind}");
         }
         assert!(!rule.contains("_zh") && !kind.contains("_zh"));
         assert_eq!(
-            decl_of(&ts, "ContentScope"),
+            decl_of("ContentScope"),
             "export type ContentScope = \"request\" | \"response\""
         );
-        let save = decl_of(&ts, "CustomRuleSave");
+        let save = decl_of("CustomRuleSave");
         for field in [
             "scope?: Array<ContentScope>",
             "replacement?: string",
@@ -544,7 +545,7 @@ mod tests {
         ] {
             assert!(save.contains(field), "{field}: {save}");
         }
-        let toggle = decl_of(&ts, "RulesToggle");
+        let toggle = decl_of("RulesToggle");
         for field in [
             "builtin: Array<string>",
             "custom: Array<string>",
@@ -552,10 +553,10 @@ mod tests {
         ] {
             assert!(toggle.contains(field), "{field}: {toggle}");
         }
-        assert!(ts.contains(
+        assert!(BINDINGS.contains(
             "  SetRulesEnabled: { method: \"PUT\", path: \"/security/{guard}/rules/enabled\", params: [\"guard\"], format: \"json\" },"
         ));
-        let matcher = decl_of(&ts, "Matcher");
+        let matcher = decl_of("Matcher");
         for kind in [
             "\"kind\": \"codepoints\", ranges: Array<string>",
             "\"kind\": \"email\"",
@@ -566,7 +567,7 @@ mod tests {
         ] {
             assert!(matcher.contains(kind), "{kind}: {matcher}");
         }
-        let req = decl_of(&ts, "SecurityTestRequest");
+        let req = decl_of("SecurityTestRequest");
         for field in [
             "match?: ContentMatch",
             "label?: string",
@@ -576,16 +577,16 @@ mod tests {
         ] {
             assert!(req.contains(field), "{field}: {req}");
         }
-        let res = decl_of(&ts, "SecurityTestResult");
+        let res = decl_of("SecurityTestResult");
         for field in ["output: string | null", "refused: boolean"] {
             assert!(res.contains(field), "{field}: {res}");
         }
         // 例外值：哈希不出进程，视图和事件里都没有
-        let item = decl_of(&ts, "SecretItem");
+        let item = decl_of("SecretItem");
         assert!(!item.contains("value_sha256"), "{item}");
-        let hit = decl_of(&ts, "SecurityTestHit");
+        let hit = decl_of("SecurityTestHit");
         assert!(hit.contains("excepted: boolean"), "{hit}");
-        let ex = decl_of(&ts, "RedactException");
+        let ex = decl_of("RedactException");
         for field in [
             "sha256: string",
             "masked: string",
@@ -594,16 +595,16 @@ mod tests {
         ] {
             assert!(ex.contains(field), "{field}: {ex}");
         }
-        assert!(decl_of(&ts, "RedactExceptions").contains("items: Array<RedactException>"));
-        assert!(decl_of(&ts, "ExceptionAdded").contains("exception: RedactException"));
-        assert!(ts.contains(
+        assert!(decl_of("RedactExceptions").contains("items: Array<RedactException>"));
+        assert!(decl_of("ExceptionAdded").contains("exception: RedactException"));
+        assert!(BINDINGS.contains(
             "  RemoveRedactException: { method: \"DELETE\", path: \"/security/exceptions/{sha256}\", params: [\"sha256\"], format: \"json\" },"
         ));
-        let counts = decl_of(&ts, "SecurityRuleHits");
+        let counts = decl_of("SecurityRuleHits");
         for field in ["rule: string", "custom: boolean", "count: number"] {
             assert!(counts.contains(field), "{field}: {counts}");
         }
-        let log = decl_of(&ts, "SecurityEventView");
+        let log = decl_of("SecurityEventView");
         assert!(!log.contains("value_sha256"), "{log}");
         for field in [
             "excepted: boolean",
@@ -621,14 +622,14 @@ mod tests {
             assert!(log.contains(field), "{field}: {log}");
         }
         assert_eq!(
-            decl_of(&ts, "HitPart"),
+            decl_of("HitPart"),
             "export type HitPart = \"system\" | \"message\" | \"tool_result\" | \"tool_call\" | \"response_text\""
         );
         assert_eq!(
-            decl_of(&ts, "SecurityDirection"),
+            decl_of("SecurityDirection"),
             "export type SecurityDirection = \"request\" | \"response\""
         );
-        let outcome = decl_of(&ts, "OutcomeDetail");
+        let outcome = decl_of("OutcomeDetail");
         for shape in [
             "{ \"action\": \"recorded\", }",
             "{ \"action\": \"replaced\", placeholders: Array<string>, segments?: number, replacement?: string, }",
@@ -636,18 +637,18 @@ mod tests {
         ] {
             assert!(outcome.contains(shape), "{shape}: {outcome}");
         }
-        let at = decl_of(&ts, "HitLocation");
+        let at = decl_of("HitLocation");
         for field in ["part: HitPart", "message_index?: number", "path: string"] {
             assert!(at.contains(field), "{field}: {at}");
         }
-        let event = decl_of(&ts, "Event");
+        let event = decl_of("Event");
         assert!(event.contains("outcome: ContentOutcome"), "{event}");
         assert!(event.contains("direction: SecurityDirection"), "{event}");
-        assert!(decl_of(&ts, "SecretItem").contains("replaced: boolean"));
+        assert!(decl_of("SecretItem").contains("replaced: boolean"));
         assert!(!event.contains("hidden_text_found") && !event.contains("output_limited"));
-        assert!(!ts.contains("SetSecurityLimit") && !ts.contains("OutputLimitDetail"));
-        assert!(!ts.contains("HiddenKind") && !ts.contains("HiddenItem"));
-        let counts = decl_of(&ts, "SecurityCounts");
+        assert!(!BINDINGS.contains("SetSecurityLimit") && !BINDINGS.contains("OutputLimitDetail"));
+        assert!(!BINDINGS.contains("HiddenKind") && !BINDINGS.contains("HiddenItem"));
+        let counts = decl_of("SecurityCounts");
         assert!(counts.contains("content_stripped: number"), "{counts}");
         assert!(counts.contains("content_replaced: number"), "{counts}");
         assert!(
@@ -659,27 +660,17 @@ mod tests {
     /// 规则的去向和配置里一个写法；已知模型和上游模型清单说得出别名。
     #[test]
     fn rule_targets_and_model_entries_carry_the_alias_shapes() {
-        let ts = typescript();
         assert_eq!(
-            decl_of(&ts, "RuleTarget"),
+            decl_of("RuleTarget"),
             "export type RuleTarget = string | Array<PinnedModel>"
         );
-        assert!(decl_of(&ts, "RuleView").contains("to?: RuleTarget"));
-        assert!(decl_of(&ts, "RuleInput").contains("to?: RuleTarget"));
-        let known = decl_of(&ts, "KnownModel");
+        assert!(decl_of("RuleView").contains("to?: RuleTarget"));
+        assert!(decl_of("RuleInput").contains("to?: RuleTarget"));
+        let known = decl_of("KnownModel");
         for field in ["alias?: Array<string>", "aliases: Array<string>"] {
             assert!(known.contains(field), "{field}: {known}");
         }
-        let row = decl_of(&ts, "ModelRow");
+        let row = decl_of("ModelRow");
         assert!(row.contains("aliases: Array<string>"), "{row}");
-    }
-
-    #[test]
-    fn it_writes_one_file() {
-        let dir = std::env::temp_dir().join(format!("tw-api-ts-{}", std::process::id()));
-        let path = export_all(&dir).unwrap();
-        assert_eq!(path, dir.join(FILE));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), typescript());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,7 +1,11 @@
 name: Warm release dependencies
 on:
-  push:
-    branches: [main]
+  # A simultaneous main push and tag would race for the same native runners.
+  # Warm the default branch for the next release after publication.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
   pull_request:
     paths:
       - .github/actions/build-core/action.yml
@@ -15,6 +19,11 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   warm:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_sha == github.sha)
     strategy:
       fail-fast: false
       matrix:

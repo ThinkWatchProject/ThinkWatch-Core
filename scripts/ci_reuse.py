@@ -7,7 +7,11 @@ import subprocess
 
 # Generate both sides of the partition from one list. Newly added crates
 # automatically run as part of the remaining workspace on all platforms.
-PACKAGES = ("tw-gateway", "twcore", "tw-control", "tw-guard")
+PACKAGES = ("tw-gateway", "tw-control")
+# These suites exercise the same rules, parsers and data on every OS.
+# Linux runs them in the workspace job. Keep platform code out of this list.
+ONCE = ("tw-breaker", "tw-dialect", "tw-engine", "tw-guard", "tw-observe",
+        "tw-pricing", "tw-secret", "tw-types", "tw-yaml")
 
 
 def api(path):
@@ -55,7 +59,8 @@ def main():
     print(f"Using passed tests from PR run {reuse}" if reuse else "Running all tests")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         print("packages=" + json.dumps(PACKAGES), file=output)
-        print("exclusions=" + " ".join("--exclude " + p for p in PACKAGES), file=output)
+        for field, packages in (("exclusions", PACKAGES), ("native_exclusions", PACKAGES + ONCE)):
+            print(field + "=" + " ".join("--exclude " + p for p in packages), file=output)
         print(f"tree={tree}", file=output)
         print(f"reuse={'true' if reuse else 'false'}", file=output)
 

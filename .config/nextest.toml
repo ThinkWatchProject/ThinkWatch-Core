@@ -6,3 +6,13 @@
 fail-fast = false
 final-status-level = "slow"
 
+# 真进程交接要等 60 秒的结算宽限期和 30 秒的提交期限。先启动，
+# 让这些计时和其他测试重叠，避免最后只剩两个进程等超时。
+[[profile.ci.overrides]]
+filter = '''
+  package(=twcore) and binary(=handover) and (
+    test(=a_successor_that_exits_while_its_predecessor_drains_leaves_the_next_core_waiting)
+    or test(=a_commit_that_comes_after_the_old_core_gave_up_is_not_acknowledged)
+  )
+'''
+priority = 100

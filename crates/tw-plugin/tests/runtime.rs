@@ -950,11 +950,11 @@ fn manifest_errors_say_what_is_wrong() {
     );
 }
 
-#[test]
-fn the_types_cross_threads_as_promised() {
+// 跨线程使用是编译期约束。
+const _: fn() = || {
     fn send_sync<T: Send + Sync>() {}
     fn send<T: Send>() {}
     send_sync::<Runtime>();
     send_sync::<Plugin>();
     send::<Reply>();
-}
+};

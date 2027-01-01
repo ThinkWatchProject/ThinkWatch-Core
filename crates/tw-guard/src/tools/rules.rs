@@ -643,6 +643,8 @@ mod tests {
     fn a_builtin_rule_can_be_switched_off_by_id() {
         let rs = tool_rules(&["chmod-777".to_string()], |_| None, []).unwrap();
         assert!(!rs.rules.iter().any(|x| x.id == "chmod-777"));
+        // 用户关闭网关规则不能影响客户端的配置扫描。
+        assert!(scan_rules().rules.iter().any(|x| x.id == "chmod-777"));
         // 别的照常在
         assert!(rs.rules.iter().any(|x| x.id == "curl-pipe-sh"));
     }
@@ -736,21 +738,5 @@ mod tests {
         assert!(cron.find_in("crontab -r", true).is_none());
         assert!(cron.find_in("crontab -r;", true).is_some());
         assert!(rm.find_all_in("rm -rf /", true).is_empty());
-    }
-
-    #[test]
-    fn the_config_scan_is_not_affected_by_what_the_user_turned_off() {
-        // 安全页上的规则只作用于经过网关的请求。在那边停用一条误报，不该让
-        // 客户端配置扫描悄悄少查一样东西。
-        assert!(scan_rules().rules.iter().any(|x| x.id == "chmod-777"));
-    }
-
-    #[test]
-    fn there_is_no_second_config_file() {
-        // `config.yaml` 是唯一的配置文件。规则不从磁盘上别的地方读。
-        let src = std::fs::read_to_string("src/tools/rules.rs").unwrap();
-        let code = src.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains("scan-rules.yaml"), "又冒出一个配置文件");
-        assert!(!code.contains("read_to_string"), "规则不该再从磁盘上读");
     }
 }

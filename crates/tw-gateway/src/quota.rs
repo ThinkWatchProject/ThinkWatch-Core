@@ -362,11 +362,12 @@ mod tests {
     fn a_rejected_status_is_distinct_from_a_warning() {
         let q = from_headers(
             &headers_at(&[
-                ("anthropic-ratelimit-unified-5h-utilization", "100"),
+                ("anthropic-ratelimit-unified-5h-utilization", "30"),
                 ("anthropic-ratelimit-unified-5h-status", "rejected"),
             ]),
             NOW,
         );
+        assert!(!q.windows[0].warning());
         assert!(q.windows[0].rejected());
     }
 
