@@ -65,6 +65,12 @@ impl Background {
             let sync = tw_control::sync::start(s.control, s.safe);
             // 定期刷新默认价目表（`pricing.auto_update`，默认开）
             tw_control::pricing::spawn(s.control.clone());
+            if !s.safe {
+                let control = s.control.clone();
+                tokio::spawn(tw_gateway::agent_catalog::refresh_loop(move || {
+                    control.config().pricing.auto_update
+                }));
+            }
             if !s.safe
                 && let Some(seeder) = s.seeder
             {

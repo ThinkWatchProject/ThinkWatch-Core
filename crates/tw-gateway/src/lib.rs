@@ -8,6 +8,7 @@
 pub mod abort;
 pub mod access;
 pub mod affinity;
+pub mod agent_catalog;
 pub mod answer_model;
 pub mod auth;
 pub mod balance;
@@ -19,6 +20,7 @@ pub mod chatgpt;
 pub mod client_api;
 pub mod clientprobe;
 mod codex_catalog;
+pub mod codex_stock;
 pub mod content;
 pub mod count;
 pub mod discovery;

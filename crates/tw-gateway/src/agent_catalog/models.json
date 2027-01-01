@@ -1,0 +1,3177 @@
+{
+ "anthropic": {
+  "models": {
+   "claude-fable-5": {
+    "id": "claude-fable-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-fable-5-1": {
+    "id": "claude-fable-5-1",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-fable-5-2": {
+    "id": "claude-fable-5-2",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-haiku-4-5": {
+    "id": "claude-haiku-4-5",
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-haiku-4-5-20251001": {
+    "id": "claude-haiku-4-5-20251001",
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-haiku-5-5": {
+    "id": "claude-haiku-5-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-4-5": {
+    "id": "claude-opus-4-5",
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-4-5-20251101": {
+    "id": "claude-opus-4-5-20251101",
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-4-6": {
+    "id": "claude-opus-4-6",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-4-7": {
+    "id": "claude-opus-4-7",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-4-8": {
+    "id": "claude-opus-4-8",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-5": {
+    "id": "claude-opus-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-5-5": {
+    "id": "claude-opus-5-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-opus-5-6": {
+    "id": "claude-opus-5-6",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-sonnet-4-6": {
+    "id": "claude-sonnet-4-6",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-sonnet-5": {
+    "id": "claude-sonnet-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-sonnet-5-5": {
+    "id": "claude-sonnet-5-5",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "claude-sonnet-5-6": {
+    "id": "claude-sonnet-5-6",
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "google": {
+  "models": {
+   "deep-research-max-preview-04-2026": {
+    "id": "deep-research-max-preview-04-2026",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "deep-research-preview-04-2026": {
+    "id": "deep-research-preview-04-2026",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-2.5-flash": {
+    "id": "gemini-2.5-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-2.5-flash-image": {
+    "id": "gemini-2.5-flash-image",
+    "limit": {
+     "context": 65536,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gemini-2.5-flash-lite": {
+    "id": "gemini-2.5-flash-lite",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-2.5-pro": {
+    "id": "gemini-2.5-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3-flash-preview": {
+    "id": "gemini-3-flash-preview",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3-pro-image": {
+    "id": "gemini-3-pro-image",
+    "limit": {
+     "context": 65536,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-flash-image": {
+    "id": "gemini-3.1-flash-image",
+    "limit": {
+     "context": 131072,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-flash-lite": {
+    "id": "gemini-3.1-flash-lite",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-flash-lite-image": {
+    "id": "gemini-3.1-flash-lite-image",
+    "limit": {
+     "context": 65536,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-flash-live-preview": {
+    "id": "gemini-3.1-flash-live-preview",
+    "limit": {
+     "context": 131072,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-pro-preview": {
+    "id": "gemini-3.1-pro-preview",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.1-pro-preview-customtools": {
+    "id": "gemini-3.1-pro-preview-customtools",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.5-flash": {
+    "id": "gemini-3.5-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.5-flash-lite": {
+    "id": "gemini-3.5-flash-lite",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.5-live-translate-preview": {
+    "id": "gemini-3.5-live-translate-preview",
+    "limit": {
+     "context": 16384,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "audio"
+     ]
+    },
+    "reasoning": false
+   },
+   "gemini-3.6-flash": {
+    "id": "gemini-3.6-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.7-flash": {
+    "id": "gemini-3.7-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-3.8-flash": {
+    "id": "gemini-3.8-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-4-argon": {
+    "id": "gemini-4-argon",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-4-carbon": {
+    "id": "gemini-4-carbon",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-4-hydrogen": {
+    "id": "gemini-4-hydrogen",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-4-neon": {
+    "id": "gemini-4-neon",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-embedding-001": {
+    "id": "gemini-embedding-001",
+    "limit": {
+     "context": 2048,
+     "output": 1
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gemini-embedding-2": {
+    "id": "gemini-embedding-2",
+    "limit": {
+     "context": 8192,
+     "output": 1
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "gemini-flash-latest": {
+    "id": "gemini-flash-latest",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-flash-lite-latest": {
+    "id": "gemini-flash-lite-latest",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-helium": {
+    "id": "gemini-helium",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemini-pro-latest": {
+    "id": "gemini-pro-latest",
+    "limit": {
+     "context": 1048576,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemma-4-26b-a4b-it": {
+    "id": "gemma-4-26b-a4b-it",
+    "limit": {
+     "context": 262144,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "gemma-4-31b-it": {
+    "id": "gemma-4-31b-it",
+    "limit": {
+     "context": 262144,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "lyria-3-clip-preview": {
+    "id": "lyria-3-clip-preview",
+    "limit": {
+     "context": 131072,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "lyria-3-pro-preview": {
+    "id": "lyria-3-pro-preview",
+    "limit": {
+     "context": 131072,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   }
+  }
+ },
+ "alibaba": {
+  "models": {
+   "ZHIPU/GLM-5.2": {
+    "id": "ZHIPU/GLM-5.2",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "ZHIPU/GLM-5.3": {
+    "id": "ZHIPU/GLM-5.3",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "deepseek-v4-flash-0731": {
+    "id": "deepseek-v4-flash-0731",
+    "limit": {
+     "context": 1000000,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "deepseek-v4.1-flash-1214": {
+    "id": "deepseek-v4.1-flash-1214",
+    "limit": {
+     "context": 1000000,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.2": {
+    "id": "glm-5.2",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.2-fast-preview": {
+    "id": "glm-5.2-fast-preview",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.3-prime": {
+    "id": "glm-5.3-prime",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.4": {
+    "id": "glm-5.4",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3": {
+    "id": "kimi-k3",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3.1-pro": {
+    "id": "kimi-k3.1-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3.1-pro-prime": {
+    "id": "kimi-k3.1-pro-prime",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi/kimi-k3": {
+    "id": "kimi/kimi-k3",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1-tall": {
+    "id": "mindlab/macaron-v1-tall",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1.1-coding-venti": {
+    "id": "mindlab/macaron-v1.1-coding-venti",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1.1-venti": {
+    "id": "mindlab/macaron-v1.1-venti",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1.1-venti-max": {
+    "id": "mindlab/macaron-v1.1-venti-max",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1.1-venti-pro": {
+    "id": "mindlab/macaron-v1.1-venti-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "mindlab/macaron-v1.1-venti-ultra": {
+    "id": "mindlab/macaron-v1.1-venti-ultra",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen-flash": {
+    "id": "qwen-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen-flash-character": {
+    "id": "qwen-flash-character",
+    "limit": {
+     "context": 32768,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-max": {
+    "id": "qwen-max",
+    "limit": {
+     "context": 32768,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-mt-flash": {
+    "id": "qwen-mt-flash",
+    "limit": {
+     "context": 16384,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-mt-lite": {
+    "id": "qwen-mt-lite",
+    "limit": {
+     "context": 16384,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-mt-plus": {
+    "id": "qwen-mt-plus",
+    "limit": {
+     "context": 16384,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-plus": {
+    "id": "qwen-plus",
+    "limit": {
+     "context": 1000000,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen-plus-character": {
+    "id": "qwen-plus-character",
+    "limit": {
+     "context": 131072,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-plus-character-ja": {
+    "id": "qwen-plus-character-ja",
+    "limit": {
+     "context": 8192,
+     "output": 512
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen-vl-ocr": {
+    "id": "qwen-vl-ocr",
+    "limit": {
+     "context": 38192,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen3-asr-flash": {
+    "id": "qwen3-asr-flash",
+    "limit": {
+     "context": 53248,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "audio"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen3-coder-flash": {
+    "id": "qwen3-coder-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen3-omni-flash": {
+    "id": "qwen3-omni-flash",
+    "limit": {
+     "context": 65536,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3-vl-30b-a3b": {
+    "id": "qwen3-vl-30b-a3b",
+    "limit": {
+     "context": 131072,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3-vl-plus": {
+    "id": "qwen3-vl-plus",
+    "limit": {
+     "context": 262144,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-122b-a10b": {
+    "id": "qwen3.5-122b-a10b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-27b": {
+    "id": "qwen3.5-27b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-35b-a3b": {
+    "id": "qwen3.5-35b-a3b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-397b-a17b": {
+    "id": "qwen3.5-397b-a17b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-flash": {
+    "id": "qwen3.5-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.5-omni-flash": {
+    "id": "qwen3.5-omni-flash",
+    "limit": {
+     "context": 262144,
+     "input": 196608,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen3.5-omni-plus": {
+    "id": "qwen3.5-omni-plus",
+    "limit": {
+     "context": 262144,
+     "input": 196608,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": false
+   },
+   "qwen3.5-plus": {
+    "id": "qwen3.5-plus",
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.6-27b": {
+    "id": "qwen3.6-27b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.6-35b-a3b": {
+    "id": "qwen3.6-35b-a3b",
+    "limit": {
+     "context": 262144,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.6-flash": {
+    "id": "qwen3.6-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.6-plus": {
+    "id": "qwen3.6-plus",
+    "limit": {
+     "context": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.7-flash": {
+    "id": "qwen3.7-flash",
+    "limit": {
+     "context": 1000000,
+     "input": 991808,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.7-max": {
+    "id": "qwen3.7-max",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.7-plus": {
+    "id": "qwen3.7-plus",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.8-flash": {
+    "id": "qwen3.8-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.8-max": {
+    "id": "qwen3.8-max",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen3.8-omni-flash": {
+    "id": "qwen3.8-omni-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen4-35b-a3b": {
+    "id": "qwen4-35b-a3b",
+    "limit": {
+     "context": 1000000,
+     "input": 991808,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "qwen4-max": {
+    "id": "qwen4-max",
+    "limit": {
+     "context": 1000000,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "moonshotai": {
+  "models": {
+   "kimi-k3": {
+    "id": "kimi-k3",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3.1-pro": {
+    "id": "kimi-k3.1-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3.1-pro-highspeed": {
+    "id": "kimi-k3.1-pro-highspeed",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "kimi-k3.2-flash": {
+    "id": "kimi-k3.2-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "deepseek": {
+  "models": {
+   "deepseek-flash": {
+    "id": "deepseek-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "deepseek-v4-flash": {
+    "id": "deepseek-v4-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "deepseek-v4-flash-vision-exp": {
+    "id": "deepseek-v4-flash-vision-exp",
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "deepseek-v4-pro": {
+    "id": "deepseek-v4-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "zai": {
+  "models": {
+   "glm-4-32b-0414-128k": {
+    "id": "glm-4-32b-0414-128k",
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "glm-4.5": {
+    "id": "glm-4.5",
+    "limit": {
+     "context": 131072,
+     "output": 98304
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.5-air": {
+    "id": "glm-4.5-air",
+    "limit": {
+     "context": 131072,
+     "output": 98304
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.5-flash": {
+    "id": "glm-4.5-flash",
+    "limit": {
+     "context": 131072,
+     "output": 98304
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.5v": {
+    "id": "glm-4.5v",
+    "limit": {
+     "context": 65536,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.6": {
+    "id": "glm-4.6",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.6v": {
+    "id": "glm-4.6v",
+    "limit": {
+     "context": 131072,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.6v-flash": {
+    "id": "glm-4.6v-flash",
+    "limit": {
+     "context": 131072,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.7": {
+    "id": "glm-4.7",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.7-flash": {
+    "id": "glm-4.7-flash",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-4.7-flashx": {
+    "id": "glm-4.7-flashx",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5": {
+    "id": "glm-5",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5-turbo": {
+    "id": "glm-5-turbo",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.1": {
+    "id": "glm-5.1",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.2": {
+    "id": "glm-5.2",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.3": {
+    "id": "glm-5.3",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.3-flash": {
+    "id": "glm-5.3-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.3-flashx": {
+    "id": "glm-5.3-flashx",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.3-flashx-legal": {
+    "id": "glm-5.3-flashx-legal",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5.4": {
+    "id": "glm-5.4",
+    "limit": {
+     "context": 1000000,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "glm-5v-turbo": {
+    "id": "glm-5v-turbo",
+    "limit": {
+     "context": 202752,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "minimax": {
+  "models": {
+   "DeepSeek-Flash": {
+    "id": "DeepSeek-Flash",
+    "limit": {
+     "context": 1000000,
+     "output": 393216
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2": {
+    "id": "MiniMax-M2",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2.1": {
+    "id": "MiniMax-M2.1",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2.5": {
+    "id": "MiniMax-M2.5",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2.5-highspeed": {
+    "id": "MiniMax-M2.5-highspeed",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2.7": {
+    "id": "MiniMax-M2.7",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M2.7-highspeed": {
+    "id": "MiniMax-M2.7-highspeed",
+    "limit": {
+     "context": 204800,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M3": {
+    "id": "MiniMax-M3",
+    "limit": {
+     "context": 1000000,
+     "output": 524288
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M3.1-Flash": {
+    "id": "MiniMax-M3.1-Flash",
+    "limit": {
+     "context": 1000000,
+     "output": 524288
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M4": {
+    "id": "MiniMax-M4",
+    "limit": {
+     "context": 1000000,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "MiniMax-M4-Highspeed": {
+    "id": "MiniMax-M4-Highspeed",
+    "limit": {
+     "context": 1000000,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "mistral": {
+  "models": {
+   "codestral-2508": {
+    "id": "codestral-2508",
+    "limit": {
+     "context": 256000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "codestral-latest": {
+    "id": "codestral-latest",
+    "limit": {
+     "context": 256000,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "deepseek-v4-1-flash-1017": {
+    "id": "deepseek-v4-1-flash-1017",
+    "limit": {
+     "context": 1048576,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "magistral-medium-latest": {
+    "id": "magistral-medium-latest",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "ministral-14b-2512": {
+    "id": "ministral-14b-2512",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-14b-latest": {
+    "id": "ministral-14b-latest",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-3b-2512": {
+    "id": "ministral-3b-2512",
+    "limit": {
+     "context": 131072,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-3b-latest": {
+    "id": "ministral-3b-latest",
+    "limit": {
+     "context": 131072,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-8b-2512": {
+    "id": "ministral-8b-2512",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-8b-latest": {
+    "id": "ministral-8b-latest",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "mistral-5-flash": {
+    "id": "mistral-5-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-5-nano": {
+    "id": "mistral-5-nano",
+    "limit": {
+     "context": 1048576,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-embed": {
+    "id": "mistral-embed",
+    "limit": {
+     "context": 8000,
+     "output": 3072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "mistral-large-2512": {
+    "id": "mistral-large-2512",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "mistral-large-4": {
+    "id": "mistral-large-4",
+    "limit": {
+     "context": 1048576,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-large-latest": {
+    "id": "mistral-large-latest",
+    "limit": {
+     "context": 1048576,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-medium-2604": {
+    "id": "mistral-medium-2604",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-medium-latest": {
+    "id": "mistral-medium-latest",
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-small-2603": {
+    "id": "mistral-small-2603",
+    "limit": {
+     "context": 262144,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "mistral-small-latest": {
+    "id": "mistral-small-latest",
+    "limit": {
+     "context": 262144,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "voxtral-mini-latest": {
+    "id": "voxtral-mini-latest",
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "audio"
+     ]
+    },
+    "reasoning": false
+   },
+   "voxtral-small-2507": {
+    "id": "voxtral-small-2507",
+    "limit": {
+     "context": 32768,
+     "output": 32000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "voxtral-small-latest": {
+    "id": "voxtral-small-latest",
+    "limit": {
+     "context": 32768,
+     "output": 32000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "audio",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "zai-glm-5-3": {
+    "id": "zai-glm-5-3",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "zai-glm-5-3-flash": {
+    "id": "zai-glm-5-3-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "zai-glm-5-4": {
+    "id": "zai-glm-5-4",
+    "limit": {
+     "context": 1048576,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "xai": {
+  "models": {
+   "grok-4.20-0309-non-reasoning": {
+    "id": "grok-4.20-0309-non-reasoning",
+    "limit": {
+     "context": 1000000,
+     "output": 30000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": false
+   },
+   "grok-4.20-0309-reasoning": {
+    "id": "grok-4.20-0309-reasoning",
+    "limit": {
+     "context": 1000000,
+     "output": 30000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "grok-4.20-multi-agent-0309": {
+    "id": "grok-4.20-multi-agent-0309",
+    "limit": {
+     "context": 1000000,
+     "output": 30000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "grok-4.3": {
+    "id": "grok-4.3",
+    "limit": {
+     "context": 1000000,
+     "output": 30000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "grok-4.5": {
+    "id": "grok-4.5",
+    "limit": {
+     "context": 500000,
+     "output": 500000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "grok-4.6": {
+    "id": "grok-4.6",
+    "limit": {
+     "context": 500000,
+     "output": 500000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   },
+   "grok-4.7": {
+    "id": "grok-4.7",
+    "limit": {
+     "context": 500000,
+     "output": 500000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "xiaomi": {
+  "models": {
+   "mimo-v2.6-flash": {
+    "id": "mimo-v2.6-flash",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "mimo-v2.6-pro": {
+    "id": "mimo-v2.6-pro",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "mimo-v2.6-pro-ultraspeed": {
+    "id": "mimo-v2.6-pro-ultraspeed",
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio",
+      "video"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "cohere": {
+  "models": {
+   "c4ai-aya-expanse-32b": {
+    "id": "c4ai-aya-expanse-32b",
+    "limit": {
+     "context": 128000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "c4ai-aya-vision-32b": {
+    "id": "c4ai-aya-vision-32b",
+    "limit": {
+     "context": 16000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-a-03-2025": {
+    "id": "command-a-03-2025",
+    "limit": {
+     "context": 256000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-a-plus-05-2026": {
+    "id": "command-a-plus-05-2026",
+    "limit": {
+     "context": 128000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   },
+   "command-a-reasoning-08-2025": {
+    "id": "command-a-reasoning-08-2025",
+    "limit": {
+     "context": 256000,
+     "output": 32000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "command-a-translate-08-2025": {
+    "id": "command-a-translate-08-2025",
+    "limit": {
+     "context": 8000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-a-vision-07-2025": {
+    "id": "command-a-vision-07-2025",
+    "limit": {
+     "context": 128000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-r-08-2024": {
+    "id": "command-r-08-2024",
+    "limit": {
+     "context": 128000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-r-plus-08-2024": {
+    "id": "command-r-plus-08-2024",
+    "limit": {
+     "context": 128000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-r7b-12-2024": {
+    "id": "command-r7b-12-2024",
+    "limit": {
+     "context": 128000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "command-r7b-arabic-02-2025": {
+    "id": "command-r7b-arabic-02-2025",
+    "limit": {
+     "context": 128000,
+     "output": 4000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "north-mini-code-1-0": {
+    "id": "north-mini-code-1-0",
+    "limit": {
+     "context": 256000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "north-mini-code-1.0": {
+    "id": "north-mini-code-1.0",
+    "limit": {
+     "context": 256000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "north-small-translate-09-2026": {
+    "id": "north-small-translate-09-2026",
+    "limit": {
+     "context": 32768,
+     "output": 16000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "north-small-translate-1.0": {
+    "id": "north-small-translate-1.0",
+    "limit": {
+     "context": 32768,
+     "output": 16000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "tiny-aya-earth": {
+    "id": "tiny-aya-earth",
+    "limit": {
+     "context": 8000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "tiny-aya-fire": {
+    "id": "tiny-aya-fire",
+    "limit": {
+     "context": 8000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "tiny-aya-global": {
+    "id": "tiny-aya-global",
+    "limit": {
+     "context": 8000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "tiny-aya-water": {
+    "id": "tiny-aya-water",
+    "limit": {
+     "context": 8000,
+     "output": 8000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   }
+  }
+ },
+ "perplexity": {
+  "models": {
+   "sonar": {
+    "id": "sonar",
+    "limit": {
+     "context": 128000,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "sonar-deep-research": {
+    "id": "sonar-deep-research",
+    "limit": {
+     "context": 128000,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "sonar-pro": {
+    "id": "sonar-pro",
+    "limit": {
+     "context": 200000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "sonar-reasoning-pro": {
+    "id": "sonar-reasoning-pro",
+    "limit": {
+     "context": 128000,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": true
+   }
+  }
+ },
+ "stepfun": {
+  "models": {
+   "deepseek-v4.1-flash": {
+    "id": "deepseek-v4.1-flash",
+    "limit": {
+     "context": 1000000,
+     "output": 384000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "step-1o-turbo-vision": {
+    "id": "step-1o-turbo-vision",
+    "limit": {
+     "context": 32768,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": false
+   },
+   "step-3.5-flash": {
+    "id": "step-3.5-flash",
+    "limit": {
+     "context": 256000,
+     "input": 256000,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "step-3.5-flash-2603": {
+    "id": "step-3.5-flash-2603",
+    "limit": {
+     "context": 256000,
+     "input": 256000,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ]
+    },
+    "reasoning": true
+   },
+   "step-3.7-flash": {
+    "id": "step-3.7-flash",
+    "limit": {
+     "context": 256000,
+     "input": 256000,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "step-5": {
+    "id": "step-5",
+    "limit": {
+     "context": 1000000,
+     "input": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "step-5-preview": {
+    "id": "step-5-preview",
+    "limit": {
+     "context": 1000000,
+     "input": 1000000,
+     "output": 65536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "video"
+     ]
+    },
+    "reasoning": true
+   },
+   "stepaudio-2.5-asr": {
+    "id": "stepaudio-2.5-asr",
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "audio"
+     ]
+    },
+    "reasoning": false
+   },
+   "stepaudio-2.5-chat": {
+    "id": "stepaudio-2.5-chat",
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "audio"
+     ]
+    },
+    "reasoning": false
+   },
+   "stepaudio-3-chat": {
+    "id": "stepaudio-3-chat",
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "audio"
+     ]
+    },
+    "reasoning": false
+   }
+  }
+ }
+}
