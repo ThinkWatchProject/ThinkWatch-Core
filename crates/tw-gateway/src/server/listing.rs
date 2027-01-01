@@ -94,51 +94,19 @@ pub(crate) fn model_meta(
         Some(p) => cfg.model_spec(book, p, model),
         None => tw_config::ResolvedSpec::priced(book, model),
     };
-    ModelMeta {
-        max_input_tokens: spec.context_window(),
-        max_output_tokens: spec.max_output_tokens(),
-        reasoning: spec.reasoning(),
-        image_input: spec.image_input(),
-    }
+    catalog_meta(model, spec)
 }
 
-/// 列表里一个名称的元数据。
-///
-/// 别名用它第一个有上游提供的模型的（按列表顺序），按提供它的头一家查（见
-/// [`tw_engine::Catalog::first_served`]）；真模型也按提供它的头一家（配置里的顺序）查
-/// —— 那一家手写的规格才对得上。目录空着、谁都不提供时（这时单点查询不拦），别名按
-/// 它列表里的头一个、真模型按它自己查默认价目表。
-fn listed_meta(
-    book: &tw_pricing::PriceBook,
-    catalog: &tw_engine::Catalog,
-    cfg: &tw_config::Config,
-    name: &str,
-    directory: &crate::models::Directory,
-) -> ModelMeta {
-    let resolved = |provider: &str, model: &str| {
-        let Some(p) = cfg.providers.iter().find(|p| p.name == provider) else {
-            return model_meta(cfg, book, Some(provider), model);
-        };
-        let reported = directory.capabilities(provider, model);
-        let spec = p.model_spec_with_metadata(book, model, reported.as_ref());
-        ModelMeta {
-            max_input_tokens: spec.context_window(),
-            max_output_tokens: spec.max_output_tokens(),
-            reasoning: spec.reasoning(),
-            image_input: spec.image_input(),
-        }
-    };
-    if let Some((provider, model)) = catalog.first_served(name) {
-        return resolved(provider, model);
-    }
-    if !cfg.aliases.contains(name)
-        && let Some(provider) = catalog.providers_for(name).first()
-    {
-        return resolved(provider, name);
-    }
-    match cfg.aliases.find(name).and_then(|a| a.models.first()) {
-        Some(model) => model_meta(cfg, book, None, model),
-        None => model_meta(cfg, book, None, name),
+fn catalog_meta(model: &str, resolved: tw_config::ResolvedSpec) -> ModelMeta {
+    let spec = crate::agent_catalog::public_listing(
+        model,
+        crate::agent_catalog::capabilities(model, resolved),
+    );
+    ModelMeta {
+        max_input_tokens: spec.context_window,
+        max_output_tokens: spec.max_output_tokens,
+        reasoning: spec.reasoning,
+        image_input: spec.image_input,
     }
 }
 
@@ -151,7 +119,6 @@ fn listed_object(
     cfg: &tw_config::Config,
     directory: &crate::models::Directory,
 ) -> serde_json::Value {
-    let mut out = shape.object(name, &listed_meta(book, catalog, cfg, name, directory));
     let candidates: Vec<_> = if catalog.alias(name).is_some() {
         catalog
             .served(name)
@@ -166,22 +133,75 @@ fn listed_object(
             .collect()
     };
     let mut translate = false;
-    let profiles: Vec<_> = candidates
+    let specs: Vec<_> = candidates
         .iter()
         .map(|(provider, model)| {
-            let p = cfg.providers.iter().find(|p| p.name == *provider)?;
-            translate |= crate::model_capabilities::requires_translation(p.effective_protocol());
+            let Some(p) = cfg.providers.iter().find(|p| p.name == *provider) else {
+                return tw_config::ReportedSpec::default();
+            };
+            translate |= p.effective_protocol().is_some()
+                && crate::model_capabilities::requires_translation(p.effective_protocol());
             let reported = directory.capabilities(provider, model);
-            p.model_spec_with_metadata(book, model, reported.as_ref())
-                .reasoning_effort
-                .map(|s| s.value)
+            crate::agent_catalog::public_listing(
+                model,
+                crate::agent_catalog::capabilities(
+                    model,
+                    p.model_spec_with_metadata(book, model, reported.as_ref()),
+                ),
+            )
         })
         .collect();
+    // A failover must not reduce the promised context or remove a capability.
+    let meta = if specs.is_empty() {
+        let model = cfg
+            .aliases
+            .find(name)
+            .and_then(|a| a.models.first())
+            .map(String::as_str)
+            .unwrap_or(name);
+        model_meta(cfg, book, None, model)
+    } else {
+        let minimum = |get: fn(&tw_config::ReportedSpec) -> Option<u64>| {
+            specs
+                .iter()
+                .map(get)
+                .collect::<Option<Vec<_>>>()
+                .and_then(|values| values.into_iter().min())
+        };
+        ModelMeta {
+            max_input_tokens: minimum(|s| s.context_window),
+            max_output_tokens: minimum(|s| s.max_output_tokens),
+            reasoning: specs[0]
+                .reasoning
+                .filter(|r| specs.iter().all(|s| s.reasoning == Some(*r))),
+            image_input: specs
+                .iter()
+                .all(|s| s.image_input.is_some())
+                .then(|| specs.iter().all(|s| s.image_input == Some(true))),
+        }
+    };
+    let mut out = shape.object(name, &meta);
     if let Some(effort) = crate::model_capabilities::common_effort(
-        &profiles.iter().map(Option::as_ref).collect::<Vec<_>>(),
+        &specs
+            .iter()
+            .map(|s| s.reasoning_effort.as_ref())
+            .collect::<Vec<_>>(),
         translate,
     ) {
         out["effort"] = serde_json::to_value(effort).expect("effort is JSON");
+    }
+    if shape != ListingShape::Gemini {
+        let target = candidates
+            .first()
+            .map(|(_, m)| *m)
+            .filter(|m| candidates.iter().all(|(_, other)| other == m))
+            .unwrap_or("");
+        let hints = crate::agent_catalog::AgentHints::common(
+            candidates
+                .iter()
+                .map(|(provider, model)| directory.agent_hints(provider, model)),
+        );
+        crate::agent_catalog::decorate(&mut out, target, shape == ListingShape::Anthropic, hints);
     }
     out
 }
@@ -314,7 +334,7 @@ fn anthropic_model(id: &str, meta: &ModelMeta) -> serde_json::Value {
 /// Gemini 格式的一个模型对象。上下文窗口、输出上限、会不会推理用 Gemini 自己的字段名
 /// （`thinking`）；收不收图 Gemini 的模型对象里没有这一项。
 fn gemini_model(id: &str, meta: &ModelMeta) -> serde_json::Value {
-    let mut m = serde_json::json!({ "name": format!("models/{id}") });
+    let mut m = serde_json::json!({ "name": format!("models/{id}"), "supportedGenerationMethods":["generateContent","streamGenerateContent"] });
     if let Some(n) = meta.max_input_tokens {
         m["inputTokenLimit"] = n.into();
     }

@@ -44,6 +44,7 @@ impl Upstream {
                 uri.to_string(),
                 headers
                     .get("authorization")
+                    .or_else(|| headers.get("x-api-key"))
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default()
                     .into(),
@@ -69,6 +70,7 @@ impl Upstream {
         }
         let app = Router::new()
             .route("/v1/models", get(models))
+            .route("/codex/models", get(models))
             .route("/models", get(models))
             .route("/v1/chat/completions", post(completion))
             .with_state(self.clone());
@@ -215,6 +217,136 @@ async fn chatgpt_metadata_uses_the_actual_codex_version_instead_of_the_inventory
         up.requests.lock().unwrap()[0].0,
         "/models?client_version=0.166.0"
     );
+}
+
+fn astra() -> Value {
+    let mut m = native("gpt-6.3-astra");
+    m["model_messages"] = json!({"instructions_template":"Native template"});
+    m["use_responses_lite"] = json!(true);
+    m["tool_mode"] = json!("code_mode_only");
+    m["node_repl_disabled"] = json!(false);
+    m["supported_reasoning_levels"] = json!([{"effort":"high"},{"effort":"ultra"}]);
+    m
+}
+
+async fn relay(up: &Upstream) -> Provider {
+    let mut p = provider("enterprise", up.serve().await, &["gpt-6.3-astra"]);
+    p.balance = tw_config::BalanceSetting::Thinkwatch;
+    p.protocol = None;
+    p.models_only = Some(vec!["gpt-6.3-astra".into()]);
+    p
+}
+
+#[tokio::test]
+async fn cascade_uses_the_versioned_codex_catalog_with_or_without_explicit_protocol() {
+    let up = Upstream::new(json!({"models":[astra()]}));
+    let mut p = relay(&up).await;
+    for protocol in [None, Some(Protocol::OpenaiResponses)] {
+        p.protocol = protocol;
+        if protocol.is_none() {
+            p.base_url = p.base_url.trim_end_matches("/v1").to_owned();
+        } else {
+            p.base_url.push_str("/v1/");
+        }
+        let (_, gw) = serve(config(vec![p.clone()])).await;
+        let body = catalog(gw).await;
+        let m = &body["models"][0];
+        assert_eq!(m["base_instructions"], "Native coding instructions");
+        assert_eq!(m["use_responses_lite"], true);
+        assert_eq!(efforts(m), ["high", "ultra"]);
+        let requests = up.requests.lock().unwrap();
+        let (url, auth) = requests.last().unwrap();
+        assert_eq!(url, "/codex/models?client_version=0.166.0");
+        assert_eq!(
+            auth,
+            if protocol.is_none() {
+                "upstream-test-key"
+            } else {
+                "Bearer upstream-test-key"
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn cascade_and_direct_keep_native_tools_and_instructions_despite_projected_limits() {
+    let mut remote = astra();
+    remote["priority"] = json!(8);
+    remote["max_output_tokens"] = json!(128000);
+    let enterprise = Upstream::new(json!({"models":[remote]}));
+    let direct = Upstream::new(json!({"models":[astra()]}));
+    let mut account = provider("account", direct.serve().await, &["gpt-6.3-astra"]);
+    account.protocol = Some(Protocol::Chatgpt);
+    account.base_url = account.base_url.trim_end_matches("/v1").to_owned();
+    account.model_specs.insert(
+        "gpt-6.3-astra".into(),
+        ModelSpec {
+            max_output_tokens: Some(64000),
+            ..Default::default()
+        },
+    );
+    let mut providers = vec![relay(&enterprise).await, account];
+    for _ in 0..2 {
+        let (_, gw) = serve(config(providers.clone())).await;
+        let body = catalog(gw).await;
+        let m = &body["models"][0];
+        for key in [
+            "base_instructions",
+            "model_messages",
+            "use_responses_lite",
+            "tool_mode",
+            "node_repl_disabled",
+            "experimental_supported_tools",
+            "future_tool_setting",
+        ] {
+            assert_eq!(m[key], astra()[key], "{key}");
+        }
+        assert_eq!(efforts(m), ["high", "ultra"]);
+        assert_eq!(m["priority"], 0);
+        assert_eq!(m["max_output_tokens"], 64000);
+        providers.reverse();
+    }
+    assert_eq!(enterprise.requests.lock().unwrap().len(), 2);
+    assert_eq!(direct.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn relay_with_only_a_model_filter_uses_the_inventory_before_native_discovery() {
+    let up = Upstream::new(json!({"data":[{"id":"gpt-6.3-astra"},{"id":"outside-filter"}]}));
+    let mut p = relay(&up).await;
+    p.models.clear();
+    let (state, gw) = serve(config(vec![p])).await;
+    tw_gateway::models::refresh_one(&state, "enterprise")
+        .await
+        .unwrap();
+    *up.body.lock().unwrap() = json!({"models":[astra(),native("outside-filter")]});
+    let body = catalog(gw).await;
+    assert_eq!(slugs(&body), ["gpt-6.3-astra"]);
+    assert_eq!(
+        body["models"][0]["model_messages"],
+        astra()["model_messages"]
+    );
+    let requests = up.requests.lock().unwrap();
+    assert_eq!(requests[0].0, "/v1/models");
+    assert_eq!(requests[1].0, "/codex/models?client_version=0.166.0");
+}
+
+#[tokio::test]
+async fn cascade_cannot_impose_incompatible_tools_on_a_second_route() {
+    let mut incompatible = astra();
+    incompatible["use_responses_lite"] = json!(false);
+    let enterprise = Upstream::new(json!({"models":[incompatible]}));
+    let direct = Upstream::new(json!({"models":[astra()]}));
+    let (_, gw) = serve(config(vec![
+        relay(&enterprise).await,
+        provider("direct", direct.serve().await, &["gpt-6.3-astra"]),
+    ]))
+    .await;
+    let body = catalog(gw).await;
+    let m = &body["models"][0];
+    assert!(m.get("use_responses_lite").is_none());
+    assert!(m.get("model_messages").is_none());
+    assert_ne!(m["base_instructions"], astra()["base_instructions"]);
 }
 
 #[tokio::test]
@@ -1125,4 +1257,91 @@ async fn catalog_filters_models_and_candidates_by_client_bound_route() {
         .unwrap();
     assert_eq!(slugs(&relay_body), ["sol-6.2", "relay-only-model"]);
     assert_eq!(relay_body["models"][0]["node_repl_disabled"], true);
+}
+
+async fn catalog_180(addr: SocketAddr) -> Value {
+    http()
+        .get(format!("http://{addr}/codex/models?client_version=0.180.0"))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ordinary_list_gets_official_gpt_tools_by_target_not_alias() {
+    let up = Upstream::new(json!({"data":[
+        {"id":"gpt-6.3-astra","base_instructions":"untrusted", "context_window":32000},
+        {"id":"kimi-k3"},
+        {"id":"gpt-6.3-astra-fake"}
+    ]}));
+    let mut cfg = config(vec![provider(
+        "relay",
+        up.serve().await,
+        &["gpt-6.3-astra", "kimi-k3", "gpt-6.3-astra-fake"],
+    )]);
+    cfg.aliases = serde_yaml_ng::from_str("coding: gpt-6.3-astra\ngpt-6.2-sol: kimi-k3").unwrap();
+    let (_, gw) = serve(cfg).await;
+    let body = catalog_180(gw).await;
+    let rows = body["models"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        if matches!(row["slug"].as_str(), Some("coding" | "gpt-6.3-astra")) {
+            assert_eq!(row["context_window"], 32000);
+            assert_eq!(row["max_context_window"], 32000);
+            assert_eq!(row["use_responses_lite"], true);
+            assert_eq!(row["tool_mode"], "code_mode_only");
+            assert!(
+                row["model_messages"]["instructions_template"]
+                    .as_str()
+                    .unwrap()
+                    .len()
+                    > 10000
+            );
+            assert_ne!(row["base_instructions"], "untrusted");
+            assert!(efforts(row).contains(&"ultra"));
+        } else {
+            assert!(row.get("model_messages").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicit_opt_out_and_live_native_config_override_bundled_defaults() {
+    let up = Upstream::new(json!({"data":[{"id":"gpt-6.3-astra","use_responses_lite":false}]}));
+    let (_, gw) = serve(config(vec![relay(&up).await])).await;
+    assert_ne!(
+        catalog_180(gw).await["models"][0]["use_responses_lite"],
+        true
+    );
+    let live = Upstream::new(json!({"models":[astra()]}));
+    let (_, gw) = serve(config(vec![relay(&live).await])).await;
+    assert_eq!(
+        catalog_180(gw).await["models"][0]["model_messages"],
+        astra()["model_messages"]
+    );
+}
+
+#[tokio::test]
+async fn passthrough_without_protocol_uses_resolved_limits_without_a_native_list() {
+    let up = Upstream::new(json!({"data":[{"id":"gpt-6.3-astra"},{"id":"kimi-k3"}]}));
+    let mut relay = provider(
+        "passthrough",
+        up.serve().await,
+        &["gpt-6.3-astra", "kimi-k3"],
+    );
+    relay.protocol = None;
+    let (_, gw) = serve(config(vec![relay])).await;
+    let body = catalog_180(gw).await;
+    let rows = body["models"].as_array().unwrap();
+    let row = |slug: &str| rows.iter().find(|m| m["slug"] == slug).unwrap();
+    assert_eq!(row("gpt-6.3-astra")["use_responses_lite"], true);
+    assert!(efforts(row("gpt-6.3-astra")).contains(&"ultra"));
+    assert!(row("kimi-k3")["max_output_tokens"].as_u64().unwrap() > 0);
+    assert!(row("kimi-k3").get("model_messages").is_none());
 }

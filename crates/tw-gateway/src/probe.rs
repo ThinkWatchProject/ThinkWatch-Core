@@ -29,6 +29,8 @@ pub enum ModelList {
         models: Vec<String>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         capabilities: std::collections::BTreeMap<String, tw_config::ReportedSpec>,
+        #[serde(skip)]
+        hints: std::collections::BTreeMap<String, crate::agent_catalog::AgentHints>,
     },
     /// 上游没有这个接口。**不是错误**，很多中转站就是不实现 —— 但要说
     /// 出来，因为按模型路由、模型清单这些功能对它就用不了。
@@ -139,6 +141,7 @@ pub async fn probe_bedrock(
             ModelList::Listed {
                 models,
                 capabilities: Default::default(),
+                hints: Default::default(),
             },
             None,
         ),
@@ -215,6 +218,10 @@ pub async fn probe(
     // Codex 后端的模型清单不在 `/v1/models`，而且必须带 `client_version`
     let url = if chatgpt {
         crate::chatgpt::models_url(base_url)
+    } else if proto == Some(tw_config::Protocol::Gemini)
+        && !base_url.trim_end_matches('/').ends_with("/v1")
+    {
+        crate::forward::upstream_url(base_url, "/v1beta/models", None)
     } else {
         crate::forward::upstream_url(base_url, "/v1/models", None)
     };
@@ -314,6 +321,7 @@ fn classify_chatgpt_models(body: &str) -> ModelList {
             ModelList::Listed {
                 models,
                 capabilities,
+                hints: Default::default(),
             }
         }
         None => ModelList::Unrecognized {
@@ -377,9 +385,19 @@ fn classify_models(body: &str) -> ModelList {
                     Some((id.to_string(), crate::model_capabilities::reported(m)))
                 })
                 .collect();
+            let hints = arr
+                .iter()
+                .filter_map(|m| {
+                    let id = m.get("id").or_else(|| m.get("name"))?.as_str()?;
+                    let hints = crate::agent_catalog::AgentHints::read(m);
+                    (hints != Default::default())
+                        .then(|| (id.strip_prefix("models/").unwrap_or(id).to_owned(), hints))
+                })
+                .collect();
             ModelList::Listed {
                 models,
                 capabilities,
+                hints,
             }
         }
     }

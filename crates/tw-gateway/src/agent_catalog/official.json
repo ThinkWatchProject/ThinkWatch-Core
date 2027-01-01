@@ -1,0 +1,897 @@
+{
+  "MiniMax-M3": {
+    "context_window": 512000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "MiniMax-M3.1-Flash": {
+    "context_window": 512000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
+  },
+  "MiniMax-M4": {
+    "context_window": 400000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
+  },
+  "deepseek-flash": {
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "deepseek-v4-pro": {
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "reasoning": null,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "gemini-2.5-flash": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-2.5-flash-lite": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-2.5-pro": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3-flash": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3-flash-preview": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3-pro-preview": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.1-flash-lite": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.1-flash-lite-preview": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.1-pro-preview": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.1-pro-preview-customtools": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.5-flash": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.5-flash-lite": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemini-3.8-flash": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemma-4-26b-a4b-it": {
+    "context_window": 256000,
+    "max_output_tokens": null,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "gemma-4-31b-it": {
+    "context_window": 256000,
+    "max_output_tokens": null,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "glm-4-flash-250414": {
+    "context_window": 131072,
+    "max_output_tokens": 16384,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4-flashx-250414": {
+    "context_window": 131072,
+    "max_output_tokens": 16384,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.1v-thinking-flash": {
+    "context_window": 65536,
+    "max_output_tokens": 32768,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-4.1v-thinking-flashx": {
+    "context_window": 65536,
+    "max_output_tokens": 32768,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-4.5": {
+    "context_window": 131072,
+    "max_output_tokens": 98304,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.5-air": {
+    "context_window": 131072,
+    "max_output_tokens": 98304,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.6": {
+    "context_window": 200000,
+    "max_output_tokens": 131072,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.6v": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-4.6v-flash": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-4.6v-flashx": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-4.7": {
+    "context_window": 200000,
+    "max_output_tokens": 131072,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.7-flash": {
+    "context_window": 200000,
+    "max_output_tokens": 131072,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4.7-flashx": {
+    "context_window": 200000,
+    "max_output_tokens": 131072,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-4v-flash": {
+    "context_window": 16384,
+    "max_output_tokens": 1024,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "glm-5": {
+    "context_window": 200000,
+    "max_output_tokens": 64000,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-5-turbo": {
+    "context_window": 200000,
+    "max_output_tokens": 64000,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-5.1": {
+    "context_window": 200000,
+    "max_output_tokens": 64000,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-5.1-highspeed": {
+    "context_window": 200000,
+    "max_output_tokens": 64000,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": null
+  },
+  "glm-5.3": {
+    "context_window": 500000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": false,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    }
+  },
+  "glm-5.3-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    }
+  },
+  "glm-5.3-flashx": {
+    "context_window": 1000000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    }
+  },
+  "glm-5.4": {
+    "context_window": 500000,
+    "max_output_tokens": 128000,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "high",
+        "max"
+      ]
+    }
+  },
+  "glm-5v-turbo": {
+    "context_window": 200000,
+    "max_output_tokens": 131072,
+    "reasoning": true,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "grok-4.5": {
+    "context_window": 500000,
+    "max_output_tokens": null,
+    "reasoning": true,
+    "image_input": null,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "default_level": "high"
+    }
+  },
+  "grok-4.6": {
+    "context_window": 500000,
+    "max_output_tokens": null,
+    "reasoning": true,
+    "image_input": null,
+    "reasoning_effort": {
+      "supported_levels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "default_level": "high"
+    }
+  },
+  "qwen-deep-research": {
+    "context_window": 1000000,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-doc-turbo": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-long": {
+    "context_window": 10000000,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-omni-turbo": {
+    "context_window": 32768,
+    "max_output_tokens": 2048,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen-omni-turbo-realtime": {
+    "context_window": 32768,
+    "max_output_tokens": 2048,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen-plus": {
+    "context_window": 1000000,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-plus-character": {
+    "context_window": 32768,
+    "max_output_tokens": 4096,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-turbo": {
+    "context_window": 1000000,
+    "max_output_tokens": 16384,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen-vl-max": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen-vl-plus": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2-5-14b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-32b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-72b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-coder-32b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-coder-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2-5-omni-7b": {
+    "context_window": 32768,
+    "max_output_tokens": 2048,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2-5-vl-72b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2-5-vl-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2.5-14b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-32b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-72b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-coder-32b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-coder-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen2.5-omni-7b": {
+    "context_window": 32768,
+    "max_output_tokens": 2048,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2.5-vl-72b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen2.5-vl-7b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-14b": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-235b-a22b": {
+    "context_window": 131072,
+    "max_output_tokens": 16384,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-32b": {
+    "context_window": 131072,
+    "max_output_tokens": 16384,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-5-122b-a10b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-5-27b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-5-35b-a3b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-5-397b-a17b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-5-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-5-plus": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-6-27b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-6-35b-a3b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-6-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-6-plus": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-7-flash": {
+    "context_window": 991808,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-8-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-8-max": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-8-omni-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-8b": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-coder-30b-a3b-instruct": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-coder-480b-a35b-instruct": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-coder-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-coder-plus": {
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-max": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-next-80b-a3b-instruct": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-next-80b-a3b-thinking": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwen3-omni-flash": {
+    "context_window": 65536,
+    "max_output_tokens": 16384,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-omni-flash-realtime": {
+    "context_window": 65536,
+    "max_output_tokens": 16384,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-vl-235b-a22b": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-vl-30b-a3b": {
+    "context_window": 131072,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3-vl-plus": {
+    "context_window": 262144,
+    "max_output_tokens": 32768,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-122b-a10b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-27b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-35b-a3b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-397b-a17b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.5-plus": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.6-27b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.6-35b-a3b": {
+    "context_window": 262144,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.6-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.6-plus": {
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.7-flash": {
+    "context_window": 991808,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.8-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.8-max": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwen3.8-omni-flash": {
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "reasoning": null,
+    "image_input": true,
+    "reasoning_effort": null
+  },
+  "qwq-32b": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  },
+  "qwq-plus": {
+    "context_window": 131072,
+    "max_output_tokens": 8192,
+    "reasoning": null,
+    "image_input": null,
+    "reasoning_effort": null
+  }
+}

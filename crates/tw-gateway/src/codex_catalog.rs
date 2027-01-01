@@ -3,7 +3,7 @@
 //! Only upstream metadata is cached. Names, aliases, permissions and manual
 //! capabilities are resolved again on every read, including conditional reads.
 //! A version/credential-scoped upstream catalog preserves native instructions
-//! and tools; ordinary model capabilities are projected onto a generic profile.
+//! and tools. Exact GPT targets on Responses can use the public Codex catalog.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tw_config::Provider;
 use tw_types::msg;
 
+use crate::codex_stock::{self, Stock};
 use crate::error::GatewayError;
 use crate::state::{AppState, Runtime};
 
@@ -108,10 +109,33 @@ impl Cache {
     }
 }
 
+// With no fixed protocol a ThinkWatch relay forwards Codex Responses as-is.
+// Use that same protocol for discovery and reasoning-level negotiation.
+fn catalog_protocol(provider: &Provider) -> Option<tw_config::Protocol> {
+    provider.effective_protocol().or_else(|| {
+        (provider.balance == tw_config::BalanceSetting::Thinkwatch)
+            .then_some(tw_config::Protocol::OpenaiResponses)
+    })
+}
+
 fn upstream_url(provider: &Provider, version: &str) -> String {
     let query = format!("client_version={version}");
     if provider.effective_protocol() == Some(tw_config::Protocol::Chatgpt) {
         return crate::forward::upstream_url(&provider.base_url, "/models", Some(&query));
+    }
+    if provider.balance == tw_config::BalanceSetting::Thinkwatch
+        && catalog_protocol(provider) == Some(tw_config::Protocol::OpenaiResponses)
+    {
+        // Both a gateway root and its /v1 API base refer to the same catalog.
+        let base = provider.base_url.trim_end_matches('/');
+        let root = base
+            .strip_suffix("/v1")
+            .filter(|root| {
+                root.split_once("://")
+                    .is_some_and(|(_, host)| !host.is_empty())
+            })
+            .unwrap_or(base);
+        return crate::forward::upstream_url(root, "/codex/models", Some(&query));
     }
     // OpenAI documents its native Codex catalog separately from its public
     // models API. Only the actual official origin uses this credential target.
@@ -385,7 +409,7 @@ pub(crate) async fn list(
     for name in &listed {
         for (provider, _) in candidates(&rt, &catalog, &client, name) {
             if matches!(
-                provider.effective_protocol(),
+                catalog_protocol(provider),
                 Some(
                     tw_config::Protocol::OpenaiChat
                         | tw_config::Protocol::OpenaiResponses
@@ -420,6 +444,11 @@ pub(crate) async fn list(
             upstreams.insert(provider, models);
         }
     }
+    let needed = listed.iter().any(|name| {
+        let routes = candidates(&rt, &catalog, &client, name);
+        codex_stock::needs_stock(&profiles(&routes, &upstreams))
+    });
+    let stock = Stock::load(Some(&version), needed, rt.config.pricing.auto_update).await;
     // A permission/credential change during a slow metadata fetch must not
     // return the old account's catalog, even as a 304. The next read can fetch
     // fresh native metadata; this read uses the new runtime's generic profile.
@@ -444,6 +473,7 @@ pub(crate) async fn list(
                 &book,
                 &upstreams,
                 &state.models,
+                &stock,
             );
             // 按最终展示顺序赋予递增 priority，确保 Codex 桌面端按配置顺序排列
             model["priority"] = json!(priority);
@@ -497,50 +527,76 @@ fn generic(name: &str) -> Value {
     })
 }
 
+fn profiles<'a>(
+    candidates: &[(&Provider, &'a str)],
+    upstreams: &'a HashMap<String, Models>,
+) -> Vec<codex_stock::Route<'a>> {
+    candidates
+        .iter()
+        .map(|(p, model)| {
+            let row = upstreams.get(&p.name).and_then(|models| models.get(*model));
+            codex_stock::Route {
+                slug: model,
+                responses: matches!(
+                    catalog_protocol(p),
+                    // With no protocol override inference keeps the incoming Responses dialect.
+                    None | Some(
+                        tw_config::Protocol::OpenaiResponses | tw_config::Protocol::Chatgpt
+                    )
+                ),
+                native: row.filter(|m| native(m)),
+                lite_disabled: row.is_some_and(|m| m["use_responses_lite"] == false),
+            }
+        })
+        .collect()
+}
+
 fn project(
     name: &str,
     candidates: &[(&Provider, &str)],
     book: &tw_pricing::PriceBook,
     upstreams: &HashMap<String, Models>,
     directory: &crate::models::Directory,
+    stock: &Stock,
 ) -> Value {
     let definitions: Vec<_> = candidates
         .iter()
         .map(|(p, model)| upstreams.get(&p.name).and_then(|models| models.get(*model)))
         .collect();
-    let native = definitions.first().copied().flatten().filter(|first| {
-        native(first) && definitions.iter().all(|v| v.is_some_and(|v| v == *first))
-    });
+    let (native, fallback) = stock.select(&profiles(candidates, upstreams));
+    let defaults = native
+        .filter(|_| fallback)
+        .map(crate::model_capabilities::reported);
     let mut out = native.cloned().unwrap_or_else(|| generic(name));
     let mut contexts = Vec::new();
     let mut max_contexts = Vec::new();
+    let mut outputs = Vec::new();
     let mut reasoning = Vec::new();
     let mut images = Vec::new();
     for ((p, model), definition) in candidates.iter().zip(&definitions) {
         let reported = definition
             .map(crate::model_capabilities::reported)
             .or_else(|| directory.capabilities(&p.name, model));
+        let reported = match &defaults {
+            Some(stock) => Some(codex_stock::supplement(reported.unwrap_or_default(), stock)),
+            None => reported,
+        };
         let spec = p.model_spec_with_metadata(book, model, reported.as_ref());
-        contexts.push(spec.context_window());
+        let manual = spec
+            .context_window
+            .is_some_and(|v| v.source == tw_config::SpecSource::Manual);
+        let caps = crate::agent_catalog::capabilities(model, spec);
+        contexts.push(caps.context_window);
+        outputs.push(caps.max_output_tokens);
+        let template = if fallback { native } else { *definition };
         max_contexts.push(
-            if spec
-                .context_window
-                .as_ref()
-                .is_some_and(|s| s.source == tw_config::SpecSource::Manual)
-            {
-                spec.context_window()
-            } else {
-                definition
-                    .and_then(|d| d["max_context_window"].as_u64())
-                    .or(spec.context_window())
-            },
+            template
+                .filter(|m| !manual && m["context_window"].as_u64() == caps.context_window)
+                .and_then(|m| m["max_context_window"].as_u64())
+                .or(caps.context_window),
         );
-        reasoning.push(
-            spec.reasoning_effort
-                .as_ref()
-                .map(|effort| effort.value.clone()),
-        );
-        images.push(spec.image_input());
+        reasoning.push(caps.reasoning_effort);
+        images.push(caps.image_input);
     }
     let context = (!contexts.is_empty() && contexts.iter().all(Option::is_some))
         .then(|| contexts.iter().flatten().copied().min())
@@ -559,14 +615,26 @@ fn project(
         object.remove("context_window");
         object.remove("max_context_window");
     }
+    // Include resolved limits even for a plain ID list. All routes must agree
+    // that a limit is known, and only the smallest safe value may be advertised.
+    if let Some(limit) = outputs
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .and_then(|values| values.into_iter().min())
+    {
+        out["max_output_tokens"] = json!(limit);
+    } else if let Some(object) = out.as_object_mut() {
+        object.remove("max_output_tokens");
+    }
     let requires_translation = candidates.iter().any(|(provider, _)| {
-        crate::model_capabilities::requires_translation(provider.effective_protocol())
+        catalog_protocol(provider).is_some()
+            && crate::model_capabilities::requires_translation(catalog_protocol(provider))
     });
     metadata::apply_reasoning(
         &mut out,
         &reasoning,
         requires_translation,
-        definitions.first().copied().flatten(),
+        native.or_else(|| definitions.first().copied().flatten()),
     );
     if !images.is_empty() && images.iter().all(|v| *v == Some(true)) {
         out["input_modalities"] = json!(["text", "image"]);

@@ -5,7 +5,11 @@ use serde_json::{Value, json};
 pub(super) fn ordinary(model: &Value) -> Option<Value> {
     let id = model["id"].as_str().filter(|id| !id.trim().is_empty())?;
     let mut out = json!({"slug": id});
-    if let Some(context) = model["context_window"].as_u64().filter(|n| *n > 0) {
+    if model["use_responses_lite"] == false {
+        out["use_responses_lite"] = json!(false);
+    }
+    let reported = crate::model_capabilities::reported(model);
+    if let Some(context) = reported.context_window {
         out["context_window"] = json!(context);
     }
     if let Some(modalities) = model["input_modalities"].as_array() {
@@ -15,8 +19,13 @@ pub(super) fn ordinary(model: &Value) -> Option<Value> {
                 .filter(|m| *m == "text" || *m == "image")
                 .collect::<Vec<_>>()
         );
+    } else if let Some(image) = reported.image_input {
+        out["input_modalities"] = if image {
+            json!(["text", "image"])
+        } else {
+            json!(["text"])
+        };
     }
-    let reported = crate::model_capabilities::reported(model);
     if let Some(effort) = reported.reasoning_effort {
         set_reasoning(&mut out, &effort);
     }

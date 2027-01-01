@@ -121,7 +121,11 @@ enum Answer {
     /// 还没问过
     Pending,
     /// 列出来了
-    Listed(Vec<String>, BTreeMap<String, tw_config::ReportedSpec>),
+    Listed(
+        Vec<String>,
+        BTreeMap<String, tw_config::ReportedSpec>,
+        BTreeMap<String, crate::agent_catalog::AgentHints>,
+    ),
     /// 问到了，但上游没给出清单：没有这个接口、格式认不出、空的
     NoList(tw_types::Msg),
     /// 没问到：连不上、密钥被拒、取不到密钥
@@ -202,10 +206,21 @@ impl Directory {
         listing_of(entry.as_ref(), p)
     }
 
+    pub(crate) fn agent_hints(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> crate::agent_catalog::AgentHints {
+        match self.lock().get(provider).map(|e| &e.answer) {
+            Some(Answer::Listed(_, _, hints)) => hints.get(model).copied().unwrap_or_default(),
+            _ => Default::default(),
+        }
+    }
+
     /// One model's declared capabilities, without cloning the entire provider listing.
     pub fn capabilities(&self, provider: &str, model: &str) -> Option<tw_config::ReportedSpec> {
         match &self.lock().get(provider)?.answer {
-            Answer::Listed(_, capabilities) => capabilities.get(model).cloned(),
+            Answer::Listed(_, capabilities, _) => capabilities.get(model).cloned(),
             _ => None,
         }
     }
@@ -364,7 +379,7 @@ fn listing_of(entry: Option<&Entry>, p: &tw_config::Provider) -> Listing {
     match entry.map(|e| &e.answer) {
         // 上游列出的在前，手动添加的接在后面。**删得掉的只有手动添加的那些**：上游列出
         // 的模型不该用的话，用启用范围把它排除在外
-        Some(Answer::Listed(listed, capabilities)) => Listing {
+        Some(Answer::Listed(listed, capabilities, _)) => Listing {
             source: Source::Discovered,
             status,
             fetching,
@@ -439,7 +454,8 @@ async fn ask(state: &AppState, rt: &Runtime, p: &tw_config::Provider) -> Answer 
         ModelList::Listed {
             models,
             capabilities,
-        } => Answer::Listed(models, capabilities),
+            hints,
+        } => Answer::Listed(models, capabilities, hints),
         // 探测说了为什么列不出（Bedrock 没有列模型的权限）就用它的话
         ModelList::NotImplemented { status } => Answer::NoList(r.error.unwrap_or_else(|| {
             msg!(
@@ -513,7 +529,7 @@ async fn finish(state: &AppState, asking: Vec<Asking>) {
             continue;
         };
         match &answer {
-            Answer::Listed(models, _) => {
+            Answer::Listed(models, _, _) => {
                 tracing::debug!(provider = %a.name, models = models.len(), "fetched the model list")
             }
             Answer::NoList(why) | Answer::Failed(why) => {
@@ -911,7 +927,11 @@ mod tests {
             d.record(
                 &p.name,
                 &identity(&c, p),
-                Answer::Listed(vec![format!("{}-m", p.name)], BTreeMap::new()),
+                Answer::Listed(
+                    vec![format!("{}-m", p.name)],
+                    BTreeMap::new(),
+                    Default::default(),
+                ),
                 1,
             );
         }
@@ -1022,7 +1042,7 @@ mod tests {
             d.record(
                 p,
                 &identity(&c, &c.providers[i]),
-                Answer::Listed(models, BTreeMap::new()),
+                Answer::Listed(models, BTreeMap::new(), Default::default()),
                 1,
             );
         }
@@ -1147,7 +1167,7 @@ mod tests {
         d.record(
             "a",
             &before,
-            Answer::Listed(vec!["stale".into()], BTreeMap::new()),
+            Answer::Listed(vec!["stale".into()], BTreeMap::new(), Default::default()),
             1,
         );
         assert_eq!(d.listing(&c.providers[0]).source, Source::None);
@@ -1165,6 +1185,7 @@ mod tests {
                 Answer::Listed(
                     vec![format!("{}-1", p.name), format!("{}-2", p.name)],
                     BTreeMap::new(),
+                    Default::default(),
                 ),
                 1,
             );
@@ -1262,13 +1283,13 @@ mod tests {
         d.record(
             "listed",
             &id("listed"),
-            Answer::Listed(vec!["m".into()], BTreeMap::new()),
+            Answer::Listed(vec!["m".into()], BTreeMap::new(), Default::default()),
             now - minute,
         );
         d.record(
             "listed-old",
             &id("listed-old"),
-            Answer::Listed(vec!["m".into()], BTreeMap::new()),
+            Answer::Listed(vec!["m".into()], BTreeMap::new(), Default::default()),
             now - day,
         );
         d.record(
@@ -1305,7 +1326,7 @@ mod tests {
         d.record(
             "a",
             &id,
-            Answer::Listed(vec!["m".into()], BTreeMap::new()),
+            Answer::Listed(vec!["m".into()], BTreeMap::new(), Default::default()),
             2,
         );
         let l = d.listing(p);
@@ -1334,7 +1355,7 @@ mod tests {
         d.record(
             "fresh",
             &id,
-            Answer::Listed(vec!["m".into()], BTreeMap::new()),
+            Answer::Listed(vec!["m".into()], BTreeMap::new(), Default::default()),
             1,
         );
         assert_eq!(d.listing(&fresh).status, Status::Listed);
@@ -1354,7 +1375,11 @@ mod tests {
             d.record(
                 &p.name,
                 &identity(&c, p),
-                Answer::Listed(vec!["gpt-5".into(), "gpt-5-mini".into()], BTreeMap::new()),
+                Answer::Listed(
+                    vec!["gpt-5".into(), "gpt-5-mini".into()],
+                    BTreeMap::new(),
+                    Default::default(),
+                ),
                 1,
             );
         }

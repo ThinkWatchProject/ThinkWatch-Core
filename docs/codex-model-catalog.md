@@ -48,19 +48,50 @@ For Responses, Chat Completions and ChatGPT providers, Core requests metadata
 with the requesting Codex `client_version`, using that provider's credentials
 and configured proxy. The inbound gateway key is never forwarded. ChatGPT uses
 its native models URL. Direct OpenAI API providers use OpenAI's documented native
-Codex endpoint; other providers use their models endpoint. A full native
+Codex endpoint. A ThinkWatch relay with `balance: thinkwatch` and either
+Responses or no explicit protocol uses the enterprise `/codex/models` endpoint.
+Both a gateway root and a base URL ending in `/v1` are supported. Other
+providers use their own models endpoint. A full native
 `models` entry retains its instructions, tools and unknown version-specific
-fields. A standard OpenAI `data` list uses a generic coding profile; reported model
-capabilities are projected onto it without adopting native instructions or tools. Core does not copy bundled OpenAI model
-instructions onto unrelated providers.
+fields. A standard OpenAI `data` list supplies capabilities only. Its entries
+cannot supply instructions or tools.
 
-Only models already in the shared gateway directory are exposed. A native
-catalog does not independently add models or grant inference access. Alias
-names become the exposed slugs, with no migration target. If routing candidates
-have different native definitions, Core uses the generic profile and intersects
-their known capabilities. Explicit model specifications override native values;
-native values take precedence over the price table. Unknown context windows
-are omitted. Image input requires affirmative support from every candidate.
+Only models already authorized in the gateway directory are exposed. Alias
+names become the exposed slugs. Differences in fields Core recalculates, such as
+priority, context and output limits, or reasoning levels, preserve the native
+profile. When a native definition is missing or an older ThinkWatch relay
+serves a generic profile, Core checks the actual targets of every route.
+Only identical GPT targets using Responses passthrough can use a matching
+[official Codex template](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json).
+Core prefers the client release, falling back to the current snapshot subject
+to the declared minimum client version. It respects explicit Responses Lite
+opt-outs and incompatible tool settings. Other models use a generic profile.
+Manual specifications override upstream metadata. Public templates fill gaps.
+Image input requires affirmative support from every candidate.
+
+### Other agent capabilities
+
+For each field, Core checks manual settings, upstream metadata, official agent
+defaults, LiteLLM and [models.dev](https://models.dev/api.json) in that order.
+Lookups use the full routed ID. Multiple candidates share only intersecting
+efforts and the smallest common limits. An unknown limit on any candidate
+omits that limit. Public catalogs cannot add models, change pricing or
+inject instructions into another client.
+
+| Source | Data used |
+| --- | --- |
+| Gemini CLI | Constants and explicit Gemini and Gemma cases, excluding dynamic aliases |
+| Qwen Code | Qwen and QwQ context, output and image support in the generated registry |
+| DeepSeek Harness | Default model IDs, context and input modalities |
+| ZCode | Standard Z.ai model IDs and recognized GLM rules, excluding site expressions |
+| MiniMax Code | First-run context, output, effort and images, excluding optional extended windows |
+| Grok Build | xAI default models, context, effort choices and defaults |
+| Claude, Kimi, Mistral, MiMo | Nested Claude API capabilities, both Kimi list formats, Vibe self-hosted lists, and the models.dev source used by MiMo |
+
+The six public repositories use their default branches. Only data and known
+literal declarations are parsed. Source layout changes can require parser
+updates. Only Codex uses client-version tags. Live account limits still take
+precedence. Model discovery does not send inference requests.
 
 For ordinary upstream model lists, Core reads `data[].context_window`,
 `data[].input_modalities`, `data[].effort.supported_levels`, and
@@ -69,8 +100,8 @@ its [models endpoint](https://api-docs.deepseek.com/api/list-models). The effort
 list becomes Codex's `supported_reasoning_levels`; the reported default is kept
 when it is in the list. When an upstream omits effort metadata, Core falls back
 to explicit `reasoning_effort_levels` or `supports_*_reasoning_effort`
-declarations in the bundled/updated LiteLLM price table (precedence: manual
-override > upstream metadata > price table), without guessing levels from
+declarations in the bundled/updated LiteLLM price table (after checking any applicable
+public GPT template), without guessing levels from
 `reasoning: true` alone. Missing or incorrect effort profiles can also be
 overridden manually.
 
@@ -119,13 +150,23 @@ remove or replace the override. Editing other specifications preserves the effor
 
 ## Cache and limits
 
-Only upstream metadata is cached. Entries are isolated by the provider,
+Upstream metadata entries are isolated by the provider,
 resolved credentials and headers, URL, client version and proxy configuration.
 There are at most 32 cache entries and four concurrent metadata fetches. Fetches
 have an eight-second deadline. Successful upstream cache lifetimes are capped at
-five minutes, subtract `Age`, and honor `no-cache` and `no-store`; failed fetches
-use a generic fallback and are retried after 30 seconds. Oversized or unavailable
-upstream metadata also falls back to the generic profile.
+five minutes, subtract `Age`, and honor `no-cache` and `no-store`; failed or oversized
+fetches use the fallback above and are retried after 30 seconds.
+
+Core bundles Codex `rust-v0.180.0`, six agent snapshots and reduced models.dev data.
+By default it checks the stable Codex release on GitHub and refreshes all sources
+at startup, then every six hours on success or after 30 minutes on failure.
+Each source keeps its last successful snapshot in memory. Restarts begin with
+the bundled data. Safe mode skips this background task. On-demand GitHub
+lookups use only the numeric client release, without provider credentials,
+model IDs or conversation content. Core caches up to eight releases, attempts
+up to six lookups per minute, and retries after 24 hours on success or one hour
+on failure. Setting `pricing.auto_update: false` disables both background and
+on-demand public downloads. Native upstream discovery remains available.
 
 Gateway names, permissions and capabilities are rebuilt even on conditional
 requests. Authentication happens before an ETag can yield `304`. A configuration
