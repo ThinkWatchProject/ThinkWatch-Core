@@ -44,10 +44,17 @@ const PROVIDERS: &[(&str, &[&str])] = &[
 type Facts = BTreeMap<String, ReportedSpec>;
 
 fn parse(raw: &[u8]) -> Option<Facts> {
-    let doc: Value = serde_json::from_slice(raw).ok()?;
+    // The public directory includes thousands of duplicate models across
+    // resellers. Borrow their JSON from the response and only materialize
+    // one supported vendor at a time.
+    let doc: BTreeMap<String, &serde_json::value::RawValue> = serde_json::from_slice(raw).ok()?;
     let mut facts = Facts::new();
     for &(vendor, prefixes) in PROVIDERS {
-        let Some(models) = doc[vendor]["models"].as_object() else {
+        let Some(provider) = doc.get(vendor) else {
+            continue;
+        };
+        let provider: Value = serde_json::from_str(provider.get()).ok()?;
+        let Some(models) = provider["models"].as_object() else {
             continue;
         };
         for (id, row) in models {
