@@ -124,18 +124,22 @@ marked `#[ignore]` and don't run in CI.
 
 ### Rerunning CI
 
-Each platform runs the gateway, CLI (including handover), control plane,
-guard and remaining workspace packages in parallel. The CI plan generates
-the matrix and workspace exclusions from the same list in
-`scripts/ci_reuse.py`. The required `check` job
+Linux runs every package. The platform-independent packages in `ONCE`
+in `scripts/ci_reuse.py` run there once. Keep packages with platform
+behavior off this list. All three platforms run Clippy on all targets,
+separate gateway and control-plane suites, and a workspace job that
+includes CLI handover tests and a real binary smoke test. New packages
+run on all three by default. The required `check` job
 collects the results. Use `gh run rerun <run-id> --failed` after diagnosing
 a transient failure. A successful group keeps its result.
 
-PRs always run the full suite. On a push, CI can reuse the nextest results
+PRs always run the full suite. On a push, CI can reuse the platform and source checks
 of a successful PR from this repository merged into `main` in the last
 24 hours. It checks the merge commit and the Git tree recorded by the PR
 runner. Missing evidence or a changed pricing snapshot runs every group.
-Formatting, Clippy, binary smoke tests and the release audit still run.
+Run CI manually to force fresh checks and refresh main's dependency caches.
+The enterprise compatibility job has separate inputs. The release audit,
+native builds and self-tests always run.
 
 ## Things that are load-bearing
 
@@ -246,7 +250,8 @@ answered on the request itself.
 
 ## Cutting a release
 
-A separate workflow warms the five native release caches on `main`.
+After a successful release of the current `main` commit, a separate workflow
+warms five native caches for the next release. It can also run manually.
 Only its trusted default-branch builds save dependencies. Changes to the
 warmup workflow or shared build action also exercise it on PRs, read-only.
 Tags always compile the actual workspace against the refreshed pricing

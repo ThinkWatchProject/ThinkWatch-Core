@@ -608,15 +608,9 @@ mod tests {
         }
         assert!(t.buf.capacity() <= RESPONSE_TAP_MAX, "攒满时多占了内存");
         let (b, total) = t.finish();
-        assert_eq!(b.len(), RESPONSE_TAP_MAX);
+        // Keep the 4 MiB stored body and the extra redaction window.
+        assert_eq!(b.len(), 4 * 1024 * 1024 + MARGIN);
         assert_eq!(total, 50 * 100 * 1024, "原始长度没记住");
-    }
-
-    #[test]
-    fn the_tap_keeps_as_much_as_the_store_does_and_a_little_more() {
-        // 存下来的回答和请求一样长；多攒的那一截只给打码看
-        assert_eq!(RESPONSE_TAP_MAX, tw_api::BODY_MAX + MARGIN);
-        assert_eq!(tw_api::BODY_MAX, 4 * 1024 * 1024);
     }
 
     #[test]

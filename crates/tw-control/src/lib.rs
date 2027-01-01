@@ -133,6 +133,8 @@ pub fn router(state: ControlState) -> Router {
         .at(ep::Quota, quota)
         .at(ep::SpeedQuote, speed_quote)
         .at(ep::SpeedRun, speed_run)
+        .at(ep::FingerprintQuote, fingerprint_quote)
+        .at(ep::FingerprintRun, fingerprint_run)
         .at(ep::RequestDetail, request_detail)
         .at(ep::AbortRequest, abort_request)
         .at(ep::RequestLive, request_live)
@@ -943,6 +945,21 @@ async fn speed_quote(
     State(s): State<ControlState>,
     Json(req): Json<tw_api::SpeedRunRequest>,
 ) -> Result<Json<tw_api::SpeedQuote>, Fail> {
+    probe_quote(&s, req, false)
+}
+
+async fn fingerprint_quote(
+    State(s): State<ControlState>,
+    Json(req): Json<tw_api::SpeedRunRequest>,
+) -> Result<Json<tw_api::SpeedQuote>, Fail> {
+    probe_quote(&s, req, true)
+}
+
+fn probe_quote(
+    s: &ControlState,
+    req: tw_api::SpeedRunRequest,
+    numeric: bool,
+) -> Result<Json<tw_api::SpeedQuote>, Fail> {
     let cfg = s.config();
     let book = s.gateway.pricing.load();
     let catalog = s.gateway.catalog.load();
@@ -956,7 +973,11 @@ async fn speed_quote(
                 };
                 // 和记账同一个口径：按这家的计费方式和价目表、发给它的那个模型名。输出上限
                 // 报多少由这一家的协议和规格决定（见 `tw_gateway::l3::max_output_tokens`）
-                let e = tw_gateway::l3::estimate(&book, p, &model);
+                let e = if numeric {
+                    tw_gateway::l3::fingerprint_estimate(&book, p, &model)
+                } else {
+                    tw_gateway::l3::estimate(&book, p, &model)
+                };
                 (e, skip)
             })
             .collect();
@@ -974,6 +995,53 @@ async fn speed_quote(
             .collect(),
         pricing_date: book.table().date.clone(),
     }))
+}
+
+// A single sample per request lets the client show progress and stop before
+// another paid call. Re-check scope even if the caller has a prior quote.
+async fn fingerprint_run(
+    State(s): State<ControlState>,
+    Json(req): Json<tw_api::FingerprintProbe>,
+) -> Result<Json<Option<tw_api::FingerprintReply>>, Fail> {
+    if !(292..=332).contains(&req.expected) {
+        return Ok(Json(None));
+    }
+    let cfg = s.config();
+    let p = cfg
+        .providers
+        .iter()
+        .find(|p| p.name == req.provider)
+        .ok_or_else(|| no_such_upstream(&req.provider))?;
+    let Ok(model) = speed_model(&cfg, &s.gateway.catalog.load(), p, &req.model) else {
+        return Ok(Json(None));
+    };
+    let http = s.gateway.client_for(&p.name);
+    let headers = s.gateway.headers_for(p, &http).await.map_err(|e| {
+        fail(
+            StatusCode::BAD_GATEWAY,
+            tw_gateway::credential_failed(e, &p.name),
+        )
+    })?;
+    let (r, sample) =
+        tw_gateway::l3::fingerprint_probe(&http, p, &headers, &model, req.expected).await;
+    Ok(Json(Some(tw_api::FingerprintReply {
+        sample,
+        measurement: measurement(r),
+    })))
+}
+
+fn measurement(r: tw_gateway::l3::L3Result) -> tw_api::SpeedResult {
+    tw_api::SpeedResult {
+        provider: r.provider,
+        model: r.model,
+        ok: r.ok,
+        connect_ms: r.connect_ms,
+        ttft_ms: r.ttft_ms,
+        total_ms: r.total_ms,
+        input_tokens: r.input_tokens,
+        output_tokens: r.output_tokens,
+        error: r.error,
+    }
 }
 
 /// 真的跑。**这一步花钱。**
@@ -1025,17 +1093,7 @@ async fn speed_run(
             tw_gateway::l3::max_output_tokens(&s.gateway.pricing.load(), p, &model),
         )
         .await;
-        out.push(tw_api::SpeedResult {
-            provider: r.provider,
-            model: r.model,
-            ok: r.ok,
-            connect_ms: r.connect_ms,
-            ttft_ms: r.ttft_ms,
-            total_ms: r.total_ms,
-            input_tokens: r.input_tokens,
-            output_tokens: r.output_tokens,
-            error: r.error,
-        });
+        out.push(measurement(r));
     }
     Ok(Json(out))
 }

@@ -33,6 +33,9 @@ use tw_types::{Msg, msg};
 
 pub fn router() -> axum::Router<ControlState> {
     axum::Router::new()
+        .at(ep::ModelData, model_data)
+        .at(ep::RefreshModelData, refresh_data)
+        .at(ep::Fingerprint, fingerprint)
         .at(ep::Pricing, status)
         .at(ep::RefreshPricing, refresh_now)
         .at(ep::SetPricingAutoUpdate, set_auto_update)
@@ -809,4 +812,19 @@ mod msg_codes {
             assert!(seen.insert(m.code.clone()), "码重复了：{}", m.code);
         }
     }
+}
+
+async fn model_data() -> Json<Vec<tw_api::ModelDataSource>> {
+    Json(tw_gateway::agent_catalog::status().await)
+}
+
+async fn refresh_data() -> Json<Vec<tw_api::ModelDataSource>> {
+    tw_gateway::agent_catalog::refresh().await;
+    model_data().await
+}
+
+async fn fingerprint(
+    Json(samples): Json<Vec<tw_api::FingerprintSample>>,
+) -> Json<tw_api::FingerprintReport> {
+    Json(tw_gateway::fingerprint::analyze(samples).await)
 }

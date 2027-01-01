@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ci_reuse import main, tested
+from ci_reuse import ONCE, main, tested
 
 
 class Reuse(unittest.TestCase):
@@ -42,9 +42,12 @@ class Reuse(unittest.TestCase):
                     main()
                     fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
                     packages = json.loads(fields["packages"])
-                    self.assertCountEqual(packages, ["twcore", "tw-gateway", "tw-control", "tw-guard"])
+                    self.assertCountEqual(packages, ["tw-gateway", "tw-control"])
                     self.assertEqual(fields["exclusions"].split(),
                                      [arg for p in packages for arg in ("--exclude", p)])
+                    self.assertTrue(set(packages).isdisjoint(ONCE))
+                    self.assertEqual(fields["native_exclusions"].split(),
+                                     [arg for p in [*packages, *ONCE] for arg in ("--exclude", p)])
                     self.assertEqual(lookup.called, expected)
                     self.assertIn("reuse=" + str(expected).lower(), output.read_text())
 

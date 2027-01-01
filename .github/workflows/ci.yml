@@ -2,6 +2,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -11,6 +12,11 @@ on:
         description: Test the refreshed pricing snapshot produced by the calling release
         type: boolean
         default: false
+
+# Keep the caller's tag builds independent of PR cancellation.
+concurrency:
+  group: core-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,6 +35,7 @@ jobs:
       reuse: ${{ steps.source.outputs.reuse }}
       packages: ${{ steps.source.outputs.packages }}
       exclusions: ${{ steps.source.outputs.exclusions }}
+      native_exclusions: ${{ steps.source.outputs.native_exclusions }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,16 +50,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_reuse.py
 
-  # 网关、进程交接、控制面和脱敏各自独立重跑。剩余包由三个平台任务运行，
-  # 新加的 crate 默认也会跑。只读各平台原有的 main 缓存。
+  # 网关和控制面独立并行。CLI 在各平台的工作区任务里和真进程检查共用构建。
+  # 纯规则和协议在 Linux 跑一次。新增 crate 默认在三个平台都跑。
   suites:
     needs: plan
     if: needs.plan.outputs.reuse != 'true'
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux, macos, windows]
+        # Put the slow gateway builds first when runner capacity is limited.
         package: ${{ fromJSON(needs.plan.outputs.packages) }}
+        platform: [macos, windows, linux]
     runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-22.04' || format('{0}-latest', matrix.platform) }}
     steps:
       - uses: actions/checkout@v4
@@ -74,8 +82,7 @@ jobs:
         with:
           shared-key: ${{ matrix.platform }}
           save-if: false
-      - if: matrix.package != 'tw-guard'
-        run: bash scripts/wasm-toolchain.sh
+      - run: bash scripts/wasm-toolchain.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.146
@@ -98,18 +105,20 @@ jobs:
           LINUX: ${{ needs.linux.result }}
         run: |
           set -eu
-          test "$PLAN/$BASICS/$MACOS/$WINDOWS/$LINUX" = success/success/success/success/success
+          test "$PLAN" = success
+          results="$BASICS/$SUITES/$MACOS/$WINDOWS/$LINUX"
           if [ "$REUSE" = true ]; then
             test "$GITHUB_EVENT_NAME" = push
-            test "$SUITES" = skipped
+            test "$results" = skipped/skipped/skipped/skipped/skipped
           else
-            test "$SUITES" = success
+            test "$results" = success/success/success/success/success
           fi
 
   # **和平台无关的几关**：格式、沙箱胶水的 clippy、前端类型导出、发布页正文。放在
   # Linux 上一次跑完，不占 macOS 的机器，也不拖慢 macOS 那一档。
   basics:
     needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     name: Sources ${{ needs.plan.outputs.tree }}
     runs-on: ubuntu-22.04
     steps:
@@ -167,13 +176,15 @@ jobs:
       - name: TypeScript bindings (tw-api, ts)
         run: |
           cargo clippy -p tw-api --all-targets --features ts -- -D warnings
-          cargo test -p tw-api --features ts
+          # The default workspace already runs the rest of tw-api.
+          cargo test -p tw-api --features ts --lib ts::tests::
           cargo run -p tw-api --features ts --example export_ts -- "$RUNNER_TEMP/tw-api-ts"
           npx --yes -p typescript@5 tsc --noEmit --strict --target es2022 "$RUNNER_TEMP/tw-api-ts/tw-api.ts"
 
   # **桌面版的主平台。**和 Linux、Windows 两档一样：clippy、测试、真二进制。
   macos:
     needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -205,15 +216,13 @@ jobs:
       # 改环境变量的那几条也不会互相干扰。版本钉死，升级是一次有意的改动。工作区没有
       # 文档测试（`cargo test --doc` 一条都没有），nextest 不跑它们不丢东西
       - uses: taiki-e/install-action@v2
-        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 默认不跑打真实网络的那些（它们标了 #[ignore]）—— CI 上的网络
       # 抖动会变成一条和代码无关的红，而那种红看几次就没人看了。
       - name: Other workspace tests
-        if: needs.plan.outputs.reuse != 'true'
-        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.native_exclusions }} --profile ci
 
       # 编进这一版的沙箱是哪个 clang 编的、wasm 的哈希
       - name: Which compiler built the plugin sandbox
@@ -325,6 +334,7 @@ jobs:
   # 不重复跑 `cargo fmt`：格式和平台无关。
   linux:
     needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -353,13 +363,11 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - uses: taiki-e/install-action@v2
-        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 见 macOS 那一段
       - name: Other workspace tests
-        if: needs.plan.outputs.reuse != 'true'
         run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
@@ -376,6 +384,7 @@ jobs:
   # 不重复跑 `cargo fmt`：格式和平台无关，跑两遍只是慢一倍。
   windows:
     needs: plan
+    if: needs.plan.outputs.reuse != 'true'
     runs-on: windows-latest
     # **链接是这一档最慢的部分**：一百多个测试程序，每个都要链接一遍。不写调试信息就不用
     # 生成 PDB，rust-lld 也比 MSVC 的 link.exe 快得多。只在 CI 上这样：本机调试要行号，
@@ -416,14 +425,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - uses: taiki-e/install-action@v2
-        if: needs.plan.outputs.reuse != 'true'
         with:
           tool: cargo-nextest@0.9.146
 
       # 见 macOS 那一段
       - name: Other workspace tests
-        if: needs.plan.outputs.reuse != 'true'
-        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.exclusions }} --profile ci
+        run: cargo nextest run --locked --workspace ${{ needs.plan.outputs.native_exclusions }} --profile ci
 
       - name: Which compiler built the plugin sandbox
         shell: bash

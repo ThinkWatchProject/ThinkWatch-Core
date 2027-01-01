@@ -32,48 +32,29 @@ fn load_all() -> Vec<(String, Fixture)> {
 }
 
 #[test]
-fn every_recorded_case_still_extracts_the_same_semantics() {
-    let all = load_all();
-    assert!(!all.is_empty(), "语料是空的 —— 这个测试就白跑了");
+fn recorded_cases_are_safe_and_replay_the_expected_semantics() {
+    use tw_guard::redact::rules::{BUILTINS, Kind, RuleSet, scan};
+
+    let fixtures = load_all();
+    assert!(!fixtures.is_empty(), "没有可回放的用例");
+    let ids: Vec<_> = BUILTINS.iter().map(|b| b.id).collect();
+    let rules = RuleSet::only(&ids);
     let mut bad = Vec::new();
-    for (name, f) in &all {
-        for d in replay(f) {
+    for (name, f) in fixtures {
+        assert!(!f.note.trim().is_empty(), "{name} 没写来历");
+        assert!(!f.name.trim().is_empty(), "{name} 没写名字");
+        // 内网地址是示例。发现凭据只报规则名，避免把值写进 CI 日志。
+        let dump = serde_yaml_ng::to_string(&f).unwrap();
+        for hit in scan(&dump, &rules) {
+            assert!(
+                hit.rule.kind() == Kind::Internal,
+                "{name} 里有凭据：{}",
+                hit.rule.id()
+            );
+        }
+        for d in replay(&f) {
             bad.push(format!("{name}（{}）：{d}", f.name));
         }
     }
     assert!(bad.is_empty(), "回放对不上：\n  {}", bad.join("\n  "));
-    println!("回放了 {} 个用例", all.len());
-}
-
-#[test]
-fn no_fixture_carries_a_credential() {
-    // **夹具会进 git**，一个装满真实密钥的目录被 push 上去就再也收不
-    // 回来了。导出时脱过一遍，这里再守一道 —— 手写或者手改过
-    // 的用例不走导出那条路。
-    for (name, f) in load_all() {
-        let dump = serde_yaml_ng::to_string(&f).unwrap();
-        // 内置规则全开（凭据和个人号码），内网地址不算（夹具里的 10.x 是示意）
-        let all: Vec<&str> = tw_guard::redact::rules::BUILTINS
-            .iter()
-            .map(|b| b.id)
-            .collect();
-        let hits =
-            tw_guard::redact::rules::scan(&dump, &tw_guard::redact::rules::RuleSet::only(&all));
-        let real: Vec<_> = hits
-            .iter()
-            .filter(|h| h.rule.kind() != tw_guard::redact::rules::Kind::Internal)
-            .map(|h| format!("{}（{}）", h.rule.id(), &dump[h.bytes.clone()]))
-            .collect();
-        assert!(real.is_empty(), "{name} 里有凭据：{real:?}");
-    }
-}
-
-#[test]
-fn every_fixture_says_where_it_came_from() {
-    // **「实录」和「按文档构造」的可信度差一个量级。**一个没有来历的
-    // 用例，出问题时没人知道该信它还是信代码。
-    for (name, f) in load_all() {
-        assert!(!f.note.trim().is_empty(), "{name} 没写来历");
-        assert!(!f.name.trim().is_empty(), "{name} 没写名字");
-    }
 }

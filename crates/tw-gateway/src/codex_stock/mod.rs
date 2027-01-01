@@ -71,6 +71,12 @@ fn latest() -> &'static arc_swap::ArcSwap<Stock> {
     })
 }
 
+pub(crate) fn snapshot() -> (usize, String) {
+    let current = latest().load();
+    let [major, minor, patch] = current.version;
+    (current.models.len(), format!("{major}.{minor}.{patch}"))
+}
+
 /// Read the stable release tag only. The redirect target is never followed.
 pub(crate) async fn refresh_latest() -> Option<()> {
     let response = reqwest::Client::builder()

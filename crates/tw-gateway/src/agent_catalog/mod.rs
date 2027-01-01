@@ -175,8 +175,11 @@ pub fn public_listing(id: &str, mut spec: ReportedSpec) -> ReportedSpec {
     spec
 }
 
-async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Option<Vec<u8>> {
-    let mut resp = client.get(url).send().await.ok()?;
+pub(crate) async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Option<Vec<u8>> {
+    limited(client.get(url).send().await.ok()?, limit).await
+}
+
+pub(crate) async fn limited(mut resp: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
     if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > limit as u64) {
         return None;
     }
@@ -200,38 +203,86 @@ async fn update(client: &reqwest::Client) -> Option<usize> {
     Some(count)
 }
 
+type Checks = BTreeMap<&'static str, (String, bool)>;
+static CHECKS: std::sync::Mutex<Checks> = std::sync::Mutex::new(BTreeMap::new());
+
+fn record(id: &'static str, success: bool) {
+    CHECKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, (jiff::Timestamp::now().to_string(), success));
+}
+
+fn snapshot() -> Vec<tw_api::ModelDataSource> {
+    let (count, version) = crate::codex_stock::snapshot();
+    let (models, built) = crate::fingerprint::version();
+    let official = sources::counts();
+    let checks = CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+    let row = |id: &str, models, version| tw_api::ModelDataSource {
+        id: id.to_owned(),
+        models,
+        version,
+        checked: checks.get(id).map(|v| v.0.clone()),
+        stale: checks.get(id).is_some_and(|v| !v.1),
+    };
+    let mut result = vec![row("codex", count, Some(version))];
+    result.extend(official.into_iter().map(|(id, n)| row(id, n, None)));
+    result.push(row("models.dev", store().load().len(), None));
+    result.push(row("dubias", models, Some(built)));
+    result
+}
+
+pub async fn status() -> Vec<tw_api::ModelDataSource> {
+    tokio::task::spawn_blocking(snapshot)
+        .await
+        .unwrap_or_default()
+}
+
+/// One in-flight refresh for the entire process. A simultaneous manual
+/// check waits for the background job instead of duplicating its downloads.
+pub async fn refresh() -> bool {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_guard) = LOCK.try_lock() else {
+        let _wait = LOCK.lock().await;
+        return status()
+            .await
+            .iter()
+            .all(|s| !s.stale && s.checked.is_some());
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        for (id, _) in sources::counts() {
+            record(id, false);
+        }
+        for id in ["codex", "models.dev", "dubias"] {
+            record(id, false);
+        }
+        return false;
+    };
+    let (models, codex, agents, bank) = tokio::join!(
+        update(&client),
+        crate::codex_stock::refresh_latest(),
+        sources::refresh(&client),
+        crate::fingerprint::refresh(&client)
+    );
+    record("models.dev", models.is_some());
+    record("codex", codex.is_some());
+    record("dubias", bank.is_some());
+    models.is_some() && codex.is_some() && agents && bank.is_some()
+}
+
 /// Runs under the gateway's own background-task lifetime.
 pub async fn refresh_loop(enabled: impl Fn() -> bool) {
     loop {
         let delay = if !enabled() {
             300
+        } else if refresh().await {
+            6 * 3600
         } else {
-            let Ok(client) = reqwest::Client::builder()
-                .timeout(Duration::from_secs(25))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            else {
-                tokio::time::sleep(Duration::from_secs(1800)).await;
-                continue;
-            };
-            let (models, codex, agents) = tokio::join!(
-                update(&client),
-                crate::codex_stock::refresh_latest(),
-                sources::refresh(&client)
-            );
-            if let Some(count) = models {
-                tracing::info!(count, "updated supplemental model capabilities");
-            } else {
-                tracing::warn!("models.dev refresh failed; keeping previous capabilities");
-            }
-            if codex.is_none() {
-                tracing::warn!("Codex release lookup failed; keeping previous catalog");
-            }
-            if models.is_some() && codex.is_some() && agents {
-                6 * 3600
-            } else {
-                1800
-            }
+            1800
         };
         tokio::time::sleep(Duration::from_secs(delay)).await;
     }

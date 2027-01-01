@@ -555,3 +555,42 @@ async fn the_background_refresh_waits_while_auto_update_is_off_and_runs_once_it_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn model_data_is_available_offline_and_rejects_short_answers() {
+    let b = bed(BASE);
+    let (status, rows) = call(&b.app, "GET", "/model-data", serde_json::Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    for id in [
+        "codex",
+        "google",
+        "alibaba",
+        "deepseek",
+        "zai",
+        "minimax",
+        "xai",
+        "models.dev",
+        "dubias",
+    ] {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert!(row["models"].as_u64().unwrap() > 0);
+        assert!(row["checked"].is_null());
+    }
+    let (status, reply) = call(
+        &b.app,
+        "POST",
+        "/model-data/fingerprint",
+        serde_json::json!([{"expected":310,"text":"1 2 3"}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["status"], "invalid");
+    assert_eq!(reply["counts"], serde_json::json!([3]));
+    assert_eq!(reply["matches"], serde_json::json!([]));
+    assert_eq!(b.file(), BASE);
+}

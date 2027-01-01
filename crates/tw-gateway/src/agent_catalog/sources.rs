@@ -329,6 +329,22 @@ async fn source(client: &reqwest::Client, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+pub(super) fn counts() -> Vec<(&'static str, usize)> {
+    let current = store().load();
+    SOURCES
+        .iter()
+        .map(|&(vendor, _)| {
+            (
+                vendor,
+                current
+                    .keys()
+                    .filter(|id| super::belongs(vendor, id))
+                    .count(),
+            )
+        })
+        .collect()
+}
+
 pub(super) async fn refresh(client: &reqwest::Client) -> bool {
     let mut jobs = stream::iter((0..SOURCES.len()).map(|index| async move {
         let (vendor, path) = SOURCES[index];
@@ -347,7 +363,9 @@ pub(super) async fn refresh(client: &reqwest::Client) -> bool {
     let mut next = store().load().as_ref().clone();
     while let Some((vendor, result)) = jobs.next().await {
         let previous = next.keys().filter(|id| super::belongs(vendor, id)).count();
-        if let Some(facts) = result.filter(|m| m.len() * 2 >= previous) {
+        let result = result.filter(|m| m.len() * 2 >= previous);
+        super::record(vendor, result.is_some());
+        if let Some(facts) = result {
             tracing::info!(
                 vendor,
                 count = facts.len(),

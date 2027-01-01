@@ -1209,15 +1209,8 @@ mod tests {
         assert!(inherited(infos, vec![Socket::Tcp(l())]).is_err());
     }
 
-    #[test]
-    fn the_successor_waits_for_the_snapshot_longer_than_the_old_core_may_take_to_send_it() {
-        // 旧 core 发快照之前：OAuth 写回最多 5 秒、上传本机改动最多 8 秒、暂停续期最多 10 秒
-        const { assert!(SNAPSHOT_WITHIN.as_secs() >= 5 + 8 + RENEWAL_SETTLE.as_secs()) };
-    }
-
-    #[test]
-    fn the_successor_commits_well_before_the_previous_core_gives_up() {
-        // 两边同一刻到点的话会各自以为是主：新 core 的时限要短一截
-        const { assert!(COMMIT_WITHIN.as_secs() + 5 <= TAKEOVER_LIMIT.as_secs()) };
-    }
+    // 旧 core 发快照前，OAuth 写回最多 5 秒、上传本机改动最多 8 秒，另加暂停续期。
+    const _: () = assert!(SNAPSHOT_WITHIN.as_secs() >= 5 + 8 + RENEWAL_SETTLE.as_secs());
+    // 新 core 必须提前放弃，避免双方同时成为主进程。
+    const _: () = assert!(COMMIT_WITHIN.as_secs() + 5 <= TAKEOVER_LIMIT.as_secs());
 }

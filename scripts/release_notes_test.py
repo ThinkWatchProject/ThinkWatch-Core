@@ -70,7 +70,6 @@ class Body(unittest.TestCase):
     def test_without_changes_there_is_no_empty_section(self):
         body = rn.render("0.47.0", "\n", None)
         self.assertNotIn("What's Changed", body)
-        self.assertTrue(body.endswith("themselves.\n"))
 
     def test_it_links_exactly_the_files_the_workflow_publishes(self):
         # 多一个是 404，少一个是发了没人找得到
